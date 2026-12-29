@@ -4,7 +4,7 @@ limiter classes (6 sync + 6 async), mirroring the shape of the
 existing project's benchmarks/bench_common.py for the in-memory
 algorithms -- same "one small factory per concrete class, looped
 over" pattern already used there and in
-tests/test_metrics_all_algorithms.py / tests/test_cost_contract.py.
+tests/test_metrics_all_algorithms.py / tests/test_contract.py.
 
 WHY THIS FILE IS SEPARATE FROM bench_common.py, NOT MERGED INTO IT:
 The Lua/GCRA classes take a `redis.Redis` / `redis.asyncio.Redis` CLIENT

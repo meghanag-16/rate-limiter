@@ -8,6 +8,7 @@ tests/test_async_redis_lua_*.py.
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING
 
 import redis.exceptions
@@ -17,6 +18,7 @@ from limivault.algorithms._redis_lua_base import (
     emit_error,
     is_valid_cost_type,
     log_decision,
+    redis_key,
     reject_non_finite,
     validate_ttl_seconds,
 )
@@ -73,7 +75,9 @@ class AsyncRedisLuaFixedWindow(AsyncRateLimiter):
         self._metrics = metrics if metrics is not None else default_metrics_hook()
 
     def _data_key(self, key: str) -> str:
-        return f"{self._key_prefix}fixed_window:{key}"
+        return redis_key(
+            self._key_prefix, "fixed_window", self._limit, self._period, key
+        )
 
     def _window_start(self, now: float) -> float:
         return (now // self._period) * self._period
@@ -91,10 +95,8 @@ class AsyncRedisLuaFixedWindow(AsyncRateLimiter):
                 args=[cost, "0", self._limit, self._period, self._ttl_seconds],
             )
         except _CATCHABLE_BACKEND_ERRORS as exc:
-            try:
-                error_ts = await _server_time(self._client)
-            except Exception:
-                error_ts = 0.0
+            # Local clock on purpose: do not call the backend that just failed.
+            error_ts = time.time()
             emit_error(
                 self._metrics,
                 algorithm=_ALGORITHM_NAME,
@@ -158,6 +160,8 @@ class AsyncRedisLuaFixedWindow(AsyncRateLimiter):
         window_start = self._window_start(now)
         stored_window = float(raw[0]) if raw[0] is not None else None
         count = int(float(raw[1])) if raw[1] is not None else 0
+        if stored_window is not None and stored_window > window_start:
+            window_start = stored_window  # server clock stepped back
         if stored_window is None or stored_window != window_start:
             count = 0
         if count + cost <= self._limit:

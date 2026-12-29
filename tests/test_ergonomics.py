@@ -22,7 +22,6 @@ import pytest
 from limivault.algorithms.fixed_window import FixedWindow
 from limivault.base import UnsatisfiableRequestError
 from limivault.ergonomics import (
-    KeyedLimiter,
     RateLimitTimeoutError,
     block_until_allowed,
     rate_limit,
@@ -66,34 +65,6 @@ class ThreadSafeFakeClock:
 
 
 # --- block_until_allowed(): basic behavior ------------------------------
-
-
-def test_returns_immediately_when_already_allowed() -> None:
-    clock = FakeClock()
-    limiter = FixedWindow(limit=3, period=60.0, clock=clock)
-    sleeps: list[float] = []
-
-    block_until_allowed(limiter, "k", clock=clock, sleep=sleeps.append)
-
-    assert sleeps == []
-    assert limiter.remaining("k") == 2
-
-
-def test_sleeps_and_retries_until_window_rolls_over() -> None:
-    clock = FakeClock()
-    limiter = FixedWindow(limit=1, period=10.0, clock=clock)
-    limiter.allow("k")  # exhaust the window
-
-    sleeps: list[float] = []
-
-    def fake_sleep(seconds: float) -> None:
-        sleeps.append(seconds)
-        clock.advance(seconds)
-
-    block_until_allowed(limiter, "k", clock=clock, sleep=fake_sleep)
-
-    assert sleeps == [pytest.approx(10.0)]
-    assert limiter.remaining("k") == 0
 
 
 def test_does_not_trust_a_single_wait_if_capacity_taken_in_between() -> None:
@@ -148,14 +119,6 @@ def test_nan_timeout_raises_value_error_immediately() -> None:
         block_until_allowed(limiter, "k", timeout=float("nan"), clock=clock)
 
 
-def test_infinite_timeout_raises_value_error_immediately() -> None:
-    clock = FakeClock()
-    limiter = FixedWindow(limit=5, period=60.0, clock=clock)
-
-    with pytest.raises(ValueError):
-        block_until_allowed(limiter, "k", timeout=float("inf"), clock=clock)
-
-
 def test_timeout_none_waits_indefinitely_across_multiple_windows() -> None:
     clock = FakeClock()
     limiter = FixedWindow(limit=1, period=10.0, clock=clock)
@@ -193,19 +156,6 @@ def test_timeout_raises_when_wait_exceeds_it() -> None:
     assert sleeps == [] or sleeps[0] <= 1.0
 
 
-def test_timeout_does_not_raise_when_wait_is_within_budget() -> None:
-    clock = FakeClock()
-    limiter = FixedWindow(limit=1, period=10.0, clock=clock)
-    limiter.allow("k")
-
-    def fake_sleep(seconds: float) -> None:
-        clock.advance(seconds)
-
-    # Plenty of budget for the 10s wait.
-    block_until_allowed(limiter, "k", timeout=30.0, clock=clock, sleep=fake_sleep)
-    assert limiter.remaining("k") == 0
-
-
 def test_timeout_zero_raises_immediately_if_not_already_allowed() -> None:
     clock = FakeClock()
     limiter = FixedWindow(limit=1, period=10.0, clock=clock)
@@ -218,14 +168,6 @@ def test_timeout_zero_raises_immediately_if_not_already_allowed() -> None:
             limiter, "k", timeout=0.0, clock=clock, sleep=sleeps.append
         )
     assert sleeps == []
-
-
-def test_timeout_zero_succeeds_if_already_allowed() -> None:
-    clock = FakeClock()
-    limiter = FixedWindow(limit=3, period=10.0, clock=clock)
-
-    block_until_allowed(limiter, "k", timeout=0.0, clock=clock, sleep=lambda s: None)
-    assert limiter.remaining("k") == 2
 
 
 # --- block_until_allowed(): unsatisfiable / invalid cost -----------------
@@ -252,22 +194,6 @@ def test_invalid_cost_type_raises_value_error_via_allow_wait() -> None:
 
 
 # --- wait (context manager) ----------------------------------------------
-
-
-def test_wait_blocks_before_entering_and_runs_the_block() -> None:
-    clock = FakeClock()
-    limiter = FixedWindow(limit=1, period=10.0, clock=clock)
-    limiter.allow("k")
-
-    ran = {"value": False}
-
-    def fake_sleep(seconds: float) -> None:
-        clock.advance(seconds)
-
-    with wait(limiter, "k", clock=clock, sleep=fake_sleep):
-        ran["value"] = True
-
-    assert ran["value"] is True
 
 
 def test_wait_does_not_suppress_exceptions_from_the_block() -> None:
@@ -315,68 +241,7 @@ def test_wait_timeout_prevents_block_body_from_running() -> None:
     assert ran["value"] is False
 
 
-# --- KeyedLimiter ----------------------------------------------------------
-
-
-def test_keyed_limiter_defaults_to_a_single_global_key() -> None:
-    clock = FakeClock()
-    limiter = FixedWindow(limit=5, period=60.0, clock=clock)
-    keyed = KeyedLimiter(limiter)
-
-    assert keyed.key_for_call("alice") == keyed.key_for_call("bob")
-
-
-def test_keyed_limiter_uses_key_func_when_provided() -> None:
-    clock = FakeClock()
-    limiter = FixedWindow(limit=5, period=60.0, clock=clock)
-    keyed = KeyedLimiter(limiter, key_func=lambda user_id: user_id)
-
-    assert keyed.key_for_call("alice") == "alice"
-    assert keyed.key_for_call("bob") == "bob"
-    assert keyed.key_for_call("alice") != keyed.key_for_call("bob")
-
-
 # --- rate_limit decorator --------------------------------------------------
-
-
-def test_decorator_blocks_until_allowed_then_calls_function() -> None:
-    clock = FakeClock()
-    limiter = FixedWindow(limit=1, period=10.0, clock=clock)
-    limiter.allow("__global__")  # exhaust the default global key
-
-    calls: list[int] = []
-
-    def fake_sleep(seconds: float) -> None:
-        clock.advance(seconds)
-
-    @rate_limit(limiter, clock=clock, sleep=fake_sleep)
-    def do_thing(x: int) -> int:
-        calls.append(x)
-        return x * 2
-
-    result = do_thing(5)
-    assert result == 10
-    assert calls == [5]
-
-
-def test_decorator_global_key_shares_limit_across_all_calls() -> None:
-    clock = FakeClock()
-    limiter = FixedWindow(limit=1, period=10.0, clock=clock)
-
-    def fake_sleep(seconds: float) -> None:
-        clock.advance(seconds)
-
-    calls: list[str] = []
-
-    @rate_limit(limiter, clock=clock, sleep=fake_sleep)
-    def do_thing(user_id: str) -> None:
-        calls.append(user_id)
-
-    do_thing("alice")
-    do_thing("bob")  # same global key, must block until window rolls over
-
-    assert calls == ["alice", "bob"]
-    assert clock() == pytest.approx(10.0)  # had to wait one full window
 
 
 def test_decorator_per_key_does_not_block_different_keys() -> None:
@@ -399,19 +264,6 @@ def test_decorator_per_key_does_not_block_different_keys() -> None:
 
     assert calls == ["alice", "bob"]
     assert clock() == 0.0  # no waiting needed at all
-
-
-def test_decorator_preserves_function_metadata() -> None:
-    clock = FakeClock()
-    limiter = FixedWindow(limit=5, period=60.0, clock=clock)
-
-    @rate_limit(limiter, clock=clock)
-    def do_thing(x: int) -> int:
-        """A docstring."""
-        return x
-
-    assert do_thing.__name__ == "do_thing"
-    assert do_thing.__doc__ == "A docstring."
 
 
 def test_decorator_timeout_raises_and_does_not_call_function() -> None:

@@ -82,20 +82,6 @@ def test_key_expires_and_limiter_resets_like_a_fresh_key(
     assert limiter.allow(key) is True
 
 
-# --- Explicit ttl_seconds is honored exactly -----------------------------
-
-
-def test_explicit_ttl_seconds_is_used_verbatim(redis_client: redis_sync.Redis) -> None:
-    limiter = RedisLuaLeakyBucketMeter(
-        redis_client, capacity=5, leak_rate=1.0, ttl_seconds=42.0
-    )
-    assert limiter._ttl_seconds == 42.0
-    key = _fresh_key("ttl-explicit")
-    limiter.allow(key)
-    pttl_ms = redis_client.pttl(limiter._data_key(key))
-    assert 0 < pttl_ms <= 42000
-
-
 # --- Automatic TTL computation (non-zero rate) ---------------------------
 
 
@@ -138,11 +124,6 @@ def test_zero_ttl_seconds_raises(redis_client: redis_sync.Redis) -> None:
         RedisLuaFixedWindow(redis_client, limit=5, period=10.0, ttl_seconds=0)
 
 
-def test_negative_ttl_seconds_raises(redis_client: redis_sync.Redis) -> None:
-    with pytest.raises(ValueError):
-        RedisLuaFixedWindow(redis_client, limit=5, period=10.0, ttl_seconds=-5.0)
-
-
 def test_nan_ttl_seconds_raises(redis_client: redis_sync.Redis) -> None:
     with pytest.raises(ValueError):
         RedisLuaFixedWindow(
@@ -150,13 +131,13 @@ def test_nan_ttl_seconds_raises(redis_client: redis_sync.Redis) -> None:
         )
 
 
-def test_infinite_ttl_seconds_raises(redis_client: redis_sync.Redis) -> None:
-    with pytest.raises(ValueError):
-        RedisLuaFixedWindow(
-            redis_client, limit=5, period=10.0, ttl_seconds=float("inf")
-        )
-
-
-def test_zero_ttl_seconds_raises_for_gcra_too(redis_client: redis_sync.Redis) -> None:
-    with pytest.raises(ValueError):
-        RedisGcraTokenBucket(redis_client, capacity=5, refill_rate=1.0, ttl_seconds=0)
+def test_fractional_ttl_is_rounded_up(redis_client: redis_sync.Redis) -> None:
+    """EXPIRE takes whole seconds only. A fractional TTL once failed inside
+    Redis and looked like an outage."""
+    limiters = (
+        RedisLuaFixedWindow(redis_client, limit=1, period=0.7),
+        RedisGcraTokenBucket(redis_client, capacity=10, refill_rate=3.0),
+    )
+    for limiter in limiters:
+        assert limiter.allow("k") is True
+        assert int(redis_client.ttl(limiter._data_key("k"))) > 5

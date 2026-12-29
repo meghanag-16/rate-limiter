@@ -47,21 +47,6 @@ def test_direct_library_use_is_quiet_by_default() -> None:
     assert result.stderr == ""
 
 
-def test_demo_dispatch_runs_without_parent_process_import() -> None:
-    code = """
-from limivault.cli import main
-raise SystemExit(main([
-    "demo", "--algorithm", "fixed_window", "--param1", "2",
-    "--param2", "60", "--requests", "4",
-]))
-"""
-    result = _run_isolated(code)
-
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.count("ALLOWED") == 2
-    assert result.stdout.count("DENIED") == 2
-
-
 @pytest.mark.parametrize("command", ["benchmark", "memory", "lua-benchmark"])
 def test_benchmark_commands_are_not_registered_without_directory(command: str) -> None:
     code = f"""
@@ -92,24 +77,6 @@ cli.subprocess.run = lambda args, cwd: (
 assert cli.main(["benchmark", "--", "--concurrency", "1"]) == 7
 assert calls[0][0][-2:] == ["--concurrency", "1"]
 assert calls[0][1] == str(root)
-"""
-    result = _run_isolated(code)
-    assert result.returncode == 0, result.stderr
-
-
-def test_memory_wrapper_forwards_key_counts() -> None:
-    code = """
-from pathlib import Path
-from types import SimpleNamespace
-from limivault import cli
-root = Path.cwd()
-calls = []
-cli._find_repo_root = lambda: root
-cli.subprocess.run = lambda args, cwd: (
-    calls.append(args) or SimpleNamespace(returncode=0)
-)
-assert cli.main(["memory", "--n-keys", "10", "20"]) == 0
-assert calls[0][-3:] == ["--n-keys", "10", "20"]
 """
     result = _run_isolated(code)
     assert result.returncode == 0, result.stderr

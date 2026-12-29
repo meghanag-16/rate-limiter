@@ -78,7 +78,9 @@ class AsyncSlidingWindowCounter(AsyncRateLimiter):
         stored_window: float = state["window_start"]
         if stored_window == current_window:
             return current_window, state["count"], state["prev_count"]
-        if stored_window == current_window - self._period:
+        # Count windows apart instead of comparing floats: with a period such
+        # as 0.1, `current_window - period` is often off by a rounding error.
+        if round((current_window - stored_window) / self._period) == 1:
             return current_window, 0, state["count"]
         return current_window, 0, 0
 

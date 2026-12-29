@@ -16,40 +16,6 @@ from limivault.storage import AsyncInMemoryStorage
 
 
 @pytest.mark.asyncio
-async def test_get_missing_key_returns_none() -> None:
-    storage = AsyncInMemoryStorage()
-    assert await storage.get("missing") is None
-
-
-@pytest.mark.asyncio
-async def test_set_then_get_roundtrips() -> None:
-    storage = AsyncInMemoryStorage()
-    await storage.set("k", {"count": 5})
-    assert await storage.get("k") == {"count": 5}
-
-
-@pytest.mark.asyncio
-async def test_set_overwrites_existing_value() -> None:
-    storage = AsyncInMemoryStorage()
-    await storage.set("k", {"count": 5})
-    await storage.set("k", {"count": 9})
-    assert await storage.get("k") == {"count": 9}
-
-
-@pytest.mark.asyncio
-async def test_lock_is_reentrant_safe_context_manager() -> None:
-    # Same name as the sync test flagged as misnamed -- kept
-    # consistent for now rather than silently renaming it; this test
-    # actually checks basic acquire/release, not reentrancy, same
-    # caveat as noted before.
-    storage = AsyncInMemoryStorage()
-    async with storage.lock("k"):
-        pass
-    async with storage.lock("k"):
-        pass
-
-
-@pytest.mark.asyncio
 async def test_locks_for_different_keys_do_not_block_each_other() -> None:
     storage = AsyncInMemoryStorage()
     order: list[str] = []

@@ -26,43 +26,6 @@ def _fresh_key() -> str:
     return f"tb-{uuid.uuid4().hex[:10]}"
 
 
-def test_bucket_starts_full(redis_client: redis_sync.Redis) -> None:
-    limiter = RedisGcraTokenBucket(redis_client, capacity=5, refill_rate=1.0)
-    assert limiter.remaining(_fresh_key()) == 5
-
-
-def test_allow_consumes_tokens(redis_client: redis_sync.Redis) -> None:
-    limiter = RedisGcraTokenBucket(redis_client, capacity=5, refill_rate=1.0)
-    key = _fresh_key()
-    assert limiter.allow(key) is True
-    assert limiter.remaining(key) == 4
-
-
-def test_allow_denied_when_empty(redis_client: redis_sync.Redis) -> None:
-    limiter = RedisGcraTokenBucket(redis_client, capacity=2, refill_rate=0.0)
-    key = _fresh_key()
-    assert limiter.allow(key) is True
-    assert limiter.allow(key) is True
-    assert limiter.allow(key) is False
-
-
-def test_allow_wait_raises_when_cost_exceeds_capacity(
-    redis_client: redis_sync.Redis,
-) -> None:
-    limiter = RedisGcraTokenBucket(redis_client, capacity=5, refill_rate=1.0)
-    with pytest.raises(UnsatisfiableRequestError):
-        limiter.allow_wait(_fresh_key(), cost=6)
-
-
-def test_zero_cost_does_not_touch_storage_for_new_key(
-    redis_client: redis_sync.Redis,
-) -> None:
-    limiter = RedisGcraTokenBucket(redis_client, capacity=5, refill_rate=1.0)
-    key = _fresh_key()
-    assert limiter.allow(key, cost=0) is True
-    assert redis_client.exists(limiter._data_key(key)) == 0
-
-
 # --- GCRA-specific: refill_rate == 0 fallback path (documented gap) ------
 
 

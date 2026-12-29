@@ -11,6 +11,7 @@ NO TESTS SHIP INLINE WITH THIS FILE -- see tests/test_async_redis_lua_*.py.
 
 from __future__ import annotations
 
+import time
 import uuid
 from typing import TYPE_CHECKING, cast
 
@@ -21,6 +22,7 @@ from limivault.algorithms._redis_lua_base import (
     emit_error,
     is_valid_cost_type,
     log_decision,
+    redis_key,
     reject_non_finite,
     validate_ttl_seconds,
 )
@@ -82,7 +84,9 @@ class AsyncRedisLuaSlidingWindowLog(AsyncRateLimiter):
         self._metrics = metrics if metrics is not None else default_metrics_hook()
 
     def _data_key(self, key: str) -> str:
-        return f"{self._key_prefix}sw_log:{key}"
+        return redis_key(
+            self._key_prefix, "sw_log", self._limit, self._period, key
+        )
 
     async def allow(self, key: str, cost: int = 1) -> bool:
         if not is_valid_cost_type(cost):
@@ -98,10 +102,8 @@ class AsyncRedisLuaSlidingWindowLog(AsyncRateLimiter):
                 args=[cost, "0", self._limit, self._period, self._ttl_seconds, suffix],
             )
         except _CATCHABLE_BACKEND_ERRORS as exc:
-            try:
-                error_ts = await _server_time(self._client)
-            except Exception:
-                error_ts = 0.0
+            # Local clock on purpose: do not call the backend that just failed.
+            error_ts = time.time()
             emit_error(
                 self._metrics,
                 algorithm=_ALGORITHM_NAME,

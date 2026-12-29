@@ -256,6 +256,7 @@ class BackendErrorEvent:
     timestamp: float = 0.0
     # 0.1.2: "busy" when the redis-py connection pool was exhausted (the
     # server may be healthy -- see limivault.exceptions.BackendBusyError),
+    # "rejected" when Redis refused the command (BackendRejectedError),
     # "unavailable" for every other backend failure. Defaults keep
     # hand-built events working.
     kind: str = "unavailable"

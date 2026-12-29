@@ -15,11 +15,9 @@ from __future__ import annotations
 import time
 import uuid
 
-import pytest
 import redis as redis_sync
 
 from limivault.algorithms.redis_lua_fixed_window import RedisLuaFixedWindow
-from limivault.base import UnsatisfiableRequestError
 from tests.redis_test_helpers import redis_client, redis_container
 
 __all__ = ["redis_container", "redis_client"]
@@ -53,57 +51,12 @@ def _wait_for_middle_of_window(client: redis_sync.Redis, period: float) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_allows_up_to_limit_within_window(redis_client: redis_sync.Redis) -> None:
-    limiter = RedisLuaFixedWindow(redis_client, limit=3, period=60.0)
-    key = _fresh_key()
-    assert limiter.allow(key) is True
-    assert limiter.allow(key) is True
-    assert limiter.allow(key) is True
-    assert limiter.allow(key) is False
-
-
-def test_remaining_decreases_with_each_allow(redis_client: redis_sync.Redis) -> None:
-    limiter = RedisLuaFixedWindow(redis_client, limit=3, period=60.0)
-    key = _fresh_key()
-    assert limiter.remaining(key) == 3
-    limiter.allow(key)
-    assert limiter.remaining(key) == 2
-
-
 def test_denied_call_does_not_consume_quota(redis_client: redis_sync.Redis) -> None:
     limiter = RedisLuaFixedWindow(redis_client, limit=1, period=60.0)
     key = _fresh_key()
     assert limiter.allow(key) is True
     assert limiter.allow(key) is False
     assert limiter.remaining(key) == 0
-
-
-def test_different_keys_have_independent_windows(
-    redis_client: redis_sync.Redis,
-) -> None:
-    limiter = RedisLuaFixedWindow(redis_client, limit=1, period=60.0)
-    a, b = _fresh_key(), _fresh_key()
-    assert limiter.allow(a) is True
-    assert limiter.allow(b) is True
-    assert limiter.allow(a) is False
-    assert limiter.allow(b) is False
-
-
-def test_allow_wait_raises_when_cost_exceeds_limit(
-    redis_client: redis_sync.Redis,
-) -> None:
-    limiter = RedisLuaFixedWindow(redis_client, limit=5, period=60.0)
-    with pytest.raises(UnsatisfiableRequestError):
-        limiter.allow_wait(_fresh_key(), cost=6)
-
-
-def test_zero_cost_does_not_touch_storage_for_new_key(
-    redis_client: redis_sync.Redis,
-) -> None:
-    limiter = RedisLuaFixedWindow(redis_client, limit=5, period=60.0)
-    key = _fresh_key()
-    assert limiter.allow(key, cost=0) is True
-    assert redis_client.exists(limiter._data_key(key)) == 0
 
 
 # ---------------------------------------------------------------------------

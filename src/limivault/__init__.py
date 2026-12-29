@@ -115,6 +115,7 @@ if TYPE_CHECKING:
         wait as wait,
     )
     from limivault.exceptions import BackendBusyError as BackendBusyError
+    from limivault.exceptions import BackendRejectedError as BackendRejectedError
     from limivault.exceptions import BackendUnavailableError as BackendUnavailableError
     from limivault.exceptions import (
         MultiProcessStateWarning as MultiProcessStateWarning,
@@ -176,6 +177,7 @@ _EXPORTS: dict[str, str] = {
     "UnsatisfiableRequestError": "base",
     "BackendUnavailableError": "exceptions",
     "BackendBusyError": "exceptions",
+    "BackendRejectedError": "exceptions",
     "MultiProcessStateWarning": "exceptions",
     "AllowedEvent": "metrics",
     "DeniedEvent": "metrics",

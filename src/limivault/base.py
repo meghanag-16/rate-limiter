@@ -106,17 +106,15 @@ remaining(key):
 
 Clock:
     - The `clock: Callable[[], float]` parameter accepted by every
-      concrete implementation must be monotonic (non-decreasing).
-      time.monotonic (the default) satisfies this. A clock that can
-      go backwards -- e.g. raw wall-clock time subject to NTP
-      adjustment -- is not supported: window/refill/leak arithmetic
-      throughout every algorithm assumes `now` never decreases between
-      calls, and a backwards jump can produce negative elapsed-time
-      values that corrupt state in the same "silent, no exception"
-      way the NaN/infinity bug did. This was never enforced
-      at runtime (no validation call rejects a non-monotonic clock)
-      and isn't planned to be -- it's a documented precondition on
-      what you pass as `clock`, not a checked invariant.
+      in-memory implementation should be monotonic (non-decreasing).
+      time.monotonic (the default) is.
+    - Since 0.1.2 every in-memory limiter wraps it in a
+      NonDecreasingClock (see limivault._clock): if the clock steps
+      back, the limiter's time freezes until the clock catches up. It
+      never grants a fresh quota.
+    - Redis limiters take no clock. They use Redis server time and
+      handle a backwards step inside the scripts (see
+      limivault.redis_lua_scripts, CHANGELOG v5).
 
 Thread / coroutine / process safety:
     - Sync RateLimiter + the default InMemoryStorage

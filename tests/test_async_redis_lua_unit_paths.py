@@ -181,4 +181,3 @@ async def test_leaky_bucket_wait_paths() -> None:
         await frozen_queue.allow_wait("key")
     with pytest.raises(UnsatisfiableRequestError):
         await queue.allow_wait("key", cost=4)
-

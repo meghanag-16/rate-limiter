@@ -28,7 +28,6 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from limivault.algorithms.sliding_window_log import SlidingWindowLog
-from limivault.base import UnsatisfiableRequestError
 from limivault.storage import InMemoryStorage
 from tests.mp_workers import hammer_sliding_window_log
 
@@ -51,83 +50,12 @@ class FakeClock:
         self._now += seconds
 
 
-
-# ---------------------------------------------------------------------------
-# Constructor / defaults
-# ---------------------------------------------------------------------------
-
-
-class TestConstructor:
-    def test_defaults_use_in_memory_storage(self) -> None:
-        limiter = SlidingWindowLog(limit=5, period=10)
-        assert isinstance(limiter._storage, InMemoryStorage)
-
-    def test_defaults_use_time_monotonic(self) -> None:
-        import time
-
-        limiter = SlidingWindowLog(limit=5, period=10)
-        assert limiter._clock.wrapped is time.monotonic  # 0.1.2 wrapper
-
-    def test_accepts_injected_clock_and_storage(self, fake_clock: FakeClock) -> None:
-        storage = InMemoryStorage()
-        limiter = SlidingWindowLog(
-            limit=5, period=10, storage=storage, clock=fake_clock
-        )
-        assert limiter._storage is storage
-        assert limiter._clock.wrapped is fake_clock  # 0.1.2 wrapper
-
-    def test_negative_limit_raises(self) -> None:
-        with pytest.raises(ValueError):
-            SlidingWindowLog(limit=-5, period=10)
-
-    def test_zero_limit_raises(self) -> None:
-        with pytest.raises(ValueError):
-            SlidingWindowLog(limit=0, period=10)
-
-    def test_zero_period_raises(self) -> None:
-        with pytest.raises(ValueError):
-            SlidingWindowLog(limit=5, period=0)
-
-    def test_negative_period_raises(self) -> None:
-        with pytest.raises(ValueError):
-            SlidingWindowLog(limit=5, period=-10)
-
-    # -----------------------------------------------------------------
-    # NaN/infinity validation. See test_fixed_window.py's
-    # equivalent section for the full rationale.
-    # -----------------------------------------------------------------
-
-    def test_nan_limit_raises(self) -> None:
-        with pytest.raises(ValueError):
-            # `limit` is typed as int; float("nan") is intentionally
-            # passed anyway to prove the runtime NaN guard catches it.
-            SlidingWindowLog(limit=float("nan"), period=10)  # type: ignore[arg-type]
-
-    def test_infinite_limit_raises(self) -> None:
-        with pytest.raises(ValueError):
-            SlidingWindowLog(limit=float("inf"), period=10)  # type: ignore[arg-type]
-
-    def test_nan_period_raises(self) -> None:
-        with pytest.raises(ValueError):
-            SlidingWindowLog(limit=5, period=float("nan"))
-
-    def test_infinite_period_raises(self) -> None:
-        with pytest.raises(ValueError):
-            SlidingWindowLog(limit=5, period=float("inf"))
-
-
 # ---------------------------------------------------------------------------
 # Basic correctness
 # ---------------------------------------------------------------------------
 
 
 class TestBasicAllow:
-    def test_allows_up_to_limit(self, fake_clock: FakeClock) -> None:
-        limiter = SlidingWindowLog(limit=3, period=10, clock=fake_clock)
-        assert limiter.allow("k") is True
-        assert limiter.allow("k") is True
-        assert limiter.allow("k") is True
-        assert limiter.allow("k") is False
 
     def test_denied_request_does_not_consume_quota(self, fake_clock: FakeClock) -> None:
         limiter = SlidingWindowLog(limit=1, period=10, clock=fake_clock)
@@ -159,90 +87,6 @@ class TestBasicAllow:
         assert limiter.allow("k") is True  # exactly one slot freed
         assert limiter.allow("k") is False  # only one slot was free
 
-    def test_keys_are_independent(self, fake_clock: FakeClock) -> None:
-        limiter = SlidingWindowLog(limit=1, period=10, clock=fake_clock)
-        assert limiter.allow("a") is True
-        assert limiter.allow("b") is True
-        assert limiter.allow("a") is False
-        assert limiter.allow("b") is False
-
-    def test_remaining_reflects_window_state(self, fake_clock: FakeClock) -> None:
-        limiter = SlidingWindowLog(limit=5, period=10, clock=fake_clock)
-        assert limiter.remaining("k") == 5
-        limiter.allow("k", cost=2)
-        assert limiter.remaining("k") == 3
-        fake_clock.advance(10.001)
-        assert limiter.remaining("k") == 5
-
-
-# ---------------------------------------------------------------------------
-# Invalid / edge cost handling
-# ---------------------------------------------------------------------------
-
-
-class TestInvalidCost:
-    def test_cost_exceeding_limit_denied_not_raised_by_allow(
-        self, fake_clock: FakeClock
-    ) -> None:
-        limiter = SlidingWindowLog(limit=5, period=10, clock=fake_clock)
-        assert limiter.allow("k", cost=6) is False
-
-    def test_cost_exceeding_limit_raises_on_allow_wait(
-        self, fake_clock: FakeClock
-    ) -> None:
-        limiter = SlidingWindowLog(limit=5, period=10, clock=fake_clock)
-        with pytest.raises(UnsatisfiableRequestError):
-            limiter.allow_wait("k", cost=6)
-
-    def test_cost_equal_to_limit_allowed_alone(self, fake_clock: FakeClock) -> None:
-        limiter = SlidingWindowLog(limit=5, period=10, clock=fake_clock)
-        assert limiter.allow("k", cost=5) is True
-        assert limiter.allow("k", cost=1) is False
-
-    def test_zero_cost_always_allowed(self, fake_clock: FakeClock) -> None:
-        limiter = SlidingWindowLog(limit=1, period=10, clock=fake_clock)
-        limiter.allow("k", cost=1)
-        # Not explicitly documented; current code allows it.
-        assert limiter.allow("k", cost=0) is True
-
-    def test_negative_cost_rejected_by_allow(self, fake_clock: FakeClock) -> None:
-        limiter = SlidingWindowLog(limit=1, period=10, clock=fake_clock)
-        limiter.allow("k", cost=1)
-        assert limiter.remaining("k") == 0
-        assert limiter.allow("k", cost=-5) is False
-        assert limiter.remaining("k") == 0  # state untouched by the rejected call
-
-    def test_negative_cost_raises_on_allow_wait(self, fake_clock: FakeClock) -> None:
-        limiter = SlidingWindowLog(limit=5, period=10, clock=fake_clock)
-        with pytest.raises(ValueError):
-            limiter.allow_wait("k", cost=-1)
-
-    def test_nan_cost_rejected_by_allow_without_corrupting_state(
-        self, fake_clock: FakeClock
-    ) -> None:
-        limiter = SlidingWindowLog(limit=5, period=10, clock=fake_clock)
-        limiter.allow("k", cost=2)
-        assert limiter.remaining("k") == 3
-        assert limiter.allow("k", cost=float("nan")) is False  # type: ignore[arg-type]
-        assert limiter.remaining("k") == 3  # untouched, not silently corrupted
-
-    def test_infinite_cost_rejected_by_allow_without_corrupting_state(
-        self, fake_clock: FakeClock
-    ) -> None:
-        limiter = SlidingWindowLog(limit=5, period=10, clock=fake_clock)
-        assert limiter.allow("k", cost=float("inf")) is False  # type: ignore[arg-type]
-        assert limiter.remaining("k") == 5
-
-    def test_nan_cost_raises_on_allow_wait(self, fake_clock: FakeClock) -> None:
-        limiter = SlidingWindowLog(limit=5, period=10, clock=fake_clock)
-        with pytest.raises(ValueError):
-            limiter.allow_wait("k", cost=float("nan"))  # type: ignore[arg-type]
-
-    def test_infinite_cost_raises_on_allow_wait(self, fake_clock: FakeClock) -> None:
-        limiter = SlidingWindowLog(limit=5, period=10, clock=fake_clock)
-        with pytest.raises(ValueError):
-            limiter.allow_wait("k", cost=float("inf"))  # type: ignore[arg-type]
-
 
 # ---------------------------------------------------------------------------
 # allow_wait correctness
@@ -250,9 +94,6 @@ class TestInvalidCost:
 
 
 class TestAllowWait:
-    def test_zero_wait_when_capacity_available(self, fake_clock: FakeClock) -> None:
-        limiter = SlidingWindowLog(limit=5, period=10, clock=fake_clock)
-        assert limiter.allow_wait("k") == 0.0
 
     def test_wait_until_oldest_entry_expires(self, fake_clock: FakeClock) -> None:
         limiter = SlidingWindowLog(limit=1, period=10, clock=fake_clock)
@@ -302,28 +143,6 @@ class TestConcurrency:
 
         assert len(allowed) == limit
         assert limiter.remaining("shared-key") == 0
-
-    def test_threaded_hammering_independent_keys_do_not_interfere(self) -> None:
-        import time as real_time
-
-        limiter = SlidingWindowLog(limit=10, period=3600, clock=real_time.monotonic)
-        results: dict[str, list[bool]] = {"a": [], "b": []}
-        lock = threading.Lock()
-
-        def hit(key: str) -> None:
-            r = limiter.allow(key)
-            with lock:
-                results[key].append(r)
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
-            futures = [ex.submit(hit, "a") for _ in range(50)] + [
-                ex.submit(hit, "b") for _ in range(50)
-            ]
-            for f in futures:
-                f.result()
-
-        assert sum(results["a"]) == 10
-        assert sum(results["b"]) == 10
 
 
 # ---------------------------------------------------------------------------

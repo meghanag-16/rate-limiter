@@ -18,6 +18,7 @@ NO TESTS SHIP INLINE WITH THIS FILE -- see tests/test_redis_lua_*.py.
 from __future__ import annotations
 
 import math
+import time
 
 import redis
 import redis.exceptions
@@ -27,6 +28,7 @@ from limivault.algorithms._redis_lua_base import (
     emit_error,
     is_valid_cost_type,
     log_decision,
+    redis_key,
     reject_non_finite,
     validate_ttl_seconds,
 )
@@ -89,7 +91,9 @@ class RedisLuaLeakyBucketMeter(RateLimiter):
         self._metrics = metrics if metrics is not None else default_metrics_hook()
 
     def _data_key(self, key: str) -> str:
-        return f"{self._key_prefix}lb_meter:{key}"
+        return redis_key(
+            self._key_prefix, "lb_meter", self._capacity, self._leak_rate, key
+        )
 
     def allow(self, key: str, cost: int = 1) -> bool:
         if not is_valid_cost_type(cost):
@@ -104,10 +108,8 @@ class RedisLuaLeakyBucketMeter(RateLimiter):
                 args=[cost, "0", self._capacity, self._leak_rate, self._ttl_seconds],
             )
         except _CATCHABLE_BACKEND_ERRORS as exc:
-            try:
-                error_ts = _server_time(self._client)
-            except Exception:
-                error_ts = 0.0
+            # Local clock on purpose: do not call the backend that just failed.
+            error_ts = time.time()
             emit_error(
                 self._metrics,
                 algorithm=self._ALGORITHM_NAME,
@@ -180,7 +182,8 @@ class RedisLuaLeakyBucketMeter(RateLimiter):
                 f"leak_rate is {self._leak_rate}; bucket will never "
                 "drain enough to satisfy this request"
             )
-        return excess / self._leak_rate
+        # The extra term is > 0 only if the server clock stepped back.
+        return max(0.0, last_leak - now) + excess / self._leak_rate
 
     def remaining(self, key: str) -> int:
         try:
@@ -226,7 +229,9 @@ class RedisLuaLeakyBucketQueue(RateLimiter):
         self._metrics = metrics if metrics is not None else default_metrics_hook()
 
     def _data_key(self, key: str) -> str:
-        return f"{self._key_prefix}lb_queue:{key}"
+        return redis_key(
+            self._key_prefix, "lb_queue", self._capacity, self._leak_rate, key
+        )
 
     def allow(self, key: str, cost: int = 1) -> bool:
         if not is_valid_cost_type(cost):
@@ -241,10 +246,8 @@ class RedisLuaLeakyBucketQueue(RateLimiter):
                 args=[cost, "0", self._capacity, self._leak_rate, self._ttl_seconds],
             )
         except _CATCHABLE_BACKEND_ERRORS as exc:
-            try:
-                error_ts = _server_time(self._client)
-            except Exception:
-                error_ts = 0.0
+            # Local clock on purpose: do not call the backend that just failed.
+            error_ts = time.time()
             emit_error(
                 self._metrics,
                 algorithm=self._ALGORITHM_NAME,

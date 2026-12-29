@@ -19,6 +19,8 @@ NO TESTS SHIP INLINE WITH THIS FILE -- see tests/test_redis_lua_*.py.
 
 from __future__ import annotations
 
+import time
+
 import redis
 import redis.exceptions
 
@@ -27,6 +29,7 @@ from limivault.algorithms._redis_lua_base import (
     emit_error,
     is_valid_cost_type,
     log_decision,
+    redis_key,
     reject_non_finite,
     validate_ttl_seconds,
 )
@@ -81,7 +84,9 @@ class RedisLuaSlidingWindowCounter(RateLimiter):
         self._metrics = metrics if metrics is not None else default_metrics_hook()
 
     def _data_key(self, key: str) -> str:
-        return f"{self._key_prefix}sw_counter:{key}"
+        return redis_key(
+            self._key_prefix, "sw_counter", self._limit, self._period, key
+        )
 
     def _window_start(self, now: float) -> float:
         return (now // self._period) * self._period
@@ -102,9 +107,11 @@ class RedisLuaSlidingWindowCounter(RateLimiter):
         prev_count = int(float(raw[2])) if raw[2] is not None else 0
         if stored_window is None:
             return window_start, 0, 0
-        if stored_window == window_start:
-            return window_start, count, prev_count
-        if stored_window == window_start - self._period:
+        if stored_window >= window_start:
+            # Later than ours only if the server clock stepped back; the
+            # script stays in the stored window too.
+            return stored_window, count, prev_count
+        if round((window_start - stored_window) / self._period) == 1:
             return window_start, 0, count
         return window_start, 0, 0
 
@@ -121,10 +128,8 @@ class RedisLuaSlidingWindowCounter(RateLimiter):
                 args=[cost, "0", self._limit, self._period, self._ttl_seconds],
             )
         except _CATCHABLE_BACKEND_ERRORS as exc:
-            try:
-                error_ts = _server_time(self._client)
-            except Exception:
-                error_ts = 0.0
+            # Local clock on purpose: do not call the backend that just failed.
+            error_ts = time.time()
             emit_error(
                 self._metrics,
                 algorithm=_ALGORITHM_NAME,
@@ -185,7 +190,9 @@ class RedisLuaSlidingWindowCounter(RateLimiter):
                 f"Redis backend unavailable while reading key {key!r}"
             ) from exc
         window_start, count, prev_count = self._get_raw_state(key, now)
-        elapsed_now = now - window_start
+        # > 0 only if the server clock stepped back: time until it catches up.
+        skew = max(0.0, window_start - now)
+        elapsed_now = max(0.0, now - window_start)
         overlap = max(0.0, (self._period - elapsed_now) / self._period)
         weighted = count + prev_count * overlap
         if weighted + cost <= self._limit:
@@ -198,13 +205,13 @@ class RedisLuaSlidingWindowCounter(RateLimiter):
             decay_needed = weighted - target
             elapsed_needed = decay_needed * self._period / prev_count
             if elapsed_needed <= remaining_in_window:
-                return max(0.0, elapsed_needed) + _WAIT_EPSILON
+                return skew + max(0.0, elapsed_needed) + _WAIT_EPSILON
 
         if count <= 0:
-            return max(0.0, remaining_in_window) + _WAIT_EPSILON
+            return skew + max(0.0, remaining_in_window) + _WAIT_EPSILON
         extra_elapsed = self._period * (1 - target / count)
         extra_elapsed = max(0.0, extra_elapsed)
-        return remaining_in_window + extra_elapsed + _WAIT_EPSILON
+        return skew + remaining_in_window + extra_elapsed + _WAIT_EPSILON
 
     def remaining(self, key: str) -> int:
         try:

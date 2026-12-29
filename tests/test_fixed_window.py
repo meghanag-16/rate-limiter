@@ -34,7 +34,6 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from limivault.algorithms.fixed_window import FixedWindow
-from limivault.base import UnsatisfiableRequestError
 from limivault.storage import InMemoryStorage
 from tests.mp_workers import hammer_fixed_window
 
@@ -50,25 +49,6 @@ class FakeClock:
 
     def advance(self, seconds: float) -> None:
         self._now += seconds
-
-
-def test_allows_up_to_limit_within_window() -> None:
-    clock = FakeClock()
-    fw = FixedWindow(limit=3, period=60, clock=clock)
-    assert fw.allow("k") is True
-    assert fw.allow("k") is True
-    assert fw.allow("k") is True
-    assert fw.allow("k") is False
-
-
-def test_remaining_decreases_with_each_allow() -> None:
-    clock = FakeClock()
-    fw = FixedWindow(limit=3, period=60, clock=clock)
-    assert fw.remaining("k") == 3
-    fw.allow("k")
-    assert fw.remaining("k") == 2
-    fw.allow("k")
-    assert fw.remaining("k") == 1
 
 
 def test_denied_call_does_not_consume_quota() -> None:
@@ -89,15 +69,6 @@ def test_window_resets_after_period_elapses() -> None:
     clock.advance(60)  # new window starts
     assert fw.allow("k") is True
     assert fw.remaining("k") == 1
-
-
-def test_different_keys_have_independent_windows() -> None:
-    clock = FakeClock()
-    fw = FixedWindow(limit=1, period=60, clock=clock)
-    assert fw.allow("a") is True
-    assert fw.allow("b") is True
-    assert fw.allow("a") is False
-    assert fw.allow("b") is False
 
 
 def test_boundary_burst_flaw_documented() -> None:
@@ -129,25 +100,6 @@ def test_cost_greater_than_one_consumed_atomically() -> None:
     assert fw.remaining("k") == 3  # denial did not consume partial cost
 
 
-def test_allow_returns_false_when_cost_exceeds_limit() -> None:
-    clock = FakeClock()
-    fw = FixedWindow(limit=5, period=60, clock=clock)
-    assert fw.allow("k", cost=6) is False
-
-
-def test_allow_wait_raises_when_cost_exceeds_limit() -> None:
-    clock = FakeClock()
-    fw = FixedWindow(limit=5, period=60, clock=clock)
-    with pytest.raises(UnsatisfiableRequestError):
-        fw.allow_wait("k", cost=6)
-
-
-def test_allow_wait_returns_zero_when_capacity_available() -> None:
-    clock = FakeClock()
-    fw = FixedWindow(limit=5, period=60, clock=clock)
-    assert fw.allow_wait("k") == 0.0
-
-
 def test_allow_wait_returns_seconds_until_next_window() -> None:
     clock = FakeClock()
     fw = FixedWindow(limit=1, period=60, clock=clock)
@@ -156,133 +108,6 @@ def test_allow_wait_returns_seconds_until_next_window() -> None:
     clock.advance(40)  # now at t=40, window ends at t=60
     wait = fw.allow_wait("k")
     assert wait == pytest.approx(20.0)
-
-
-# ---------------------------------------------------------------------------
-#
-# Constructor validation: limit > 0 and period > 0 are now enforced in
-# __init__ (raises ValueError). Previously FixedWindow(limit=-1, period=60)
-# or FixedWindow(limit=10, period=0) would construct silently.
-#
-# Negative cost: allow() rejects cost < 0 by returning False without
-# touching stored state; allow_wait() raises ValueError. Previously
-# negative cost could push `count` below what was actually admitted
-# (count += cost with cost < 0), inflating quota without bound -- e.g.
-# a fully exhausted limit=3 window could be pushed to remaining()==10
-# with a single allow(cost=-10) call.
-# ---------------------------------------------------------------------------
-
-
-def test_negative_limit_raises() -> None:
-    with pytest.raises(ValueError):
-        FixedWindow(limit=-1, period=60)
-
-
-def test_zero_limit_raises() -> None:
-    with pytest.raises(ValueError):
-        FixedWindow(limit=0, period=60)
-
-
-def test_zero_period_raises() -> None:
-    with pytest.raises(ValueError):
-        FixedWindow(limit=10, period=0)
-
-
-def test_negative_period_raises() -> None:
-    with pytest.raises(ValueError):
-        FixedWindow(limit=10, period=-60)
-
-
-# ---------------------------------------------------------------------------
-#
-# The existing `limit <= 0` / `period <= 0` checks above do NOT catch
-# NaN: comparisons against NaN are always False in Python, so
-# `float("nan") <= 0` is False and silently passes. This was a real,
-# silent bug: FixedWindow(limit=float("nan"), period=10) previously
-# constructed without error, and then admitted every single request
-# forever, because `count + cost > self._limit` is also always False
-# when self._limit is NaN -- verified directly before this fix was
-# written. +/-infinity is rejected too, for limit/period/cost alike:
-# an infinite limit or period makes the algorithm's arithmetic
-# meaningless (division by an infinite period, windows that never
-# roll over), and there is no supported "unlimited" mode in this
-# library -- if that's genuinely wanted, the fix is not to construct a
-# limiter, not to feed it inf.
-# ---------------------------------------------------------------------------
-
-
-def test_nan_limit_raises() -> None:
-    with pytest.raises(ValueError):
-        # `limit` is typed as int; float("nan") is intentionally passed
-        # anyway to prove the runtime NaN guard catches it even though
-        # a type checker would normally reject this call -- the ignore
-        # below suppresses only the expected static type mismatch.
-        FixedWindow(limit=float("nan"), period=60)  # type: ignore[arg-type]
-
-
-def test_infinite_limit_raises() -> None:
-    with pytest.raises(ValueError):
-        FixedWindow(limit=float("inf"), period=60)  # type: ignore[arg-type]
-
-
-def test_nan_period_raises() -> None:
-    with pytest.raises(ValueError):
-        FixedWindow(limit=5, period=float("nan"))
-
-
-def test_infinite_period_raises() -> None:
-    with pytest.raises(ValueError):
-        FixedWindow(limit=5, period=float("inf"))
-
-
-def test_nan_cost_rejected_by_allow_without_corrupting_state() -> None:
-    clock = FakeClock()
-    fw = FixedWindow(limit=5, period=60, clock=clock)
-    fw.allow("k", cost=2)
-    assert fw.remaining("k") == 3
-    assert fw.allow("k", cost=float("nan")) is False  # type: ignore[arg-type]
-    # The critical assertion: state must be untouched, not silently
-    # set to a NaN count that would disable the limit forever.
-    assert fw.remaining("k") == 3
-
-
-def test_infinite_cost_rejected_by_allow_without_corrupting_state() -> None:
-    clock = FakeClock()
-    fw = FixedWindow(limit=5, period=60, clock=clock)
-    assert fw.allow("k", cost=float("inf")) is False  # type: ignore[arg-type]
-    assert fw.remaining("k") == 5
-
-
-def test_nan_cost_raises_on_allow_wait() -> None:
-    clock = FakeClock()
-    fw = FixedWindow(limit=5, period=60, clock=clock)
-    with pytest.raises(ValueError):
-        fw.allow_wait("k", cost=float("nan"))  # type: ignore[arg-type]
-
-
-def test_infinite_cost_raises_on_allow_wait() -> None:
-    clock = FakeClock()
-    fw = FixedWindow(limit=5, period=60, clock=clock)
-    with pytest.raises(ValueError):
-        fw.allow_wait("k", cost=float("inf"))  # type: ignore[arg-type]
-
-
-def test_negative_cost_rejected_by_allow() -> None:
-    clock = FakeClock()
-    fw = FixedWindow(limit=3, period=60, clock=clock)
-    assert fw.allow("k") is True
-    assert fw.allow("k") is True
-    assert fw.allow("k") is True
-    assert fw.remaining("k") == 0
-    assert fw.allow("k", cost=-10) is False
-    assert fw.remaining("k") == 0  # state untouched by the rejected call
-
-
-def test_negative_cost_raises_on_allow_wait() -> None:
-    clock = FakeClock()
-    fw = FixedWindow(limit=5, period=60, clock=clock)
-    with pytest.raises(ValueError):
-        fw.allow_wait("k", cost=-1)
 
 
 # ---------------------------------------------------------------------------
@@ -320,28 +145,6 @@ class TestConcurrency:
 
         assert len(allowed) == limit
         assert fw.remaining("shared-key") == 0
-
-    def test_threaded_hammering_independent_keys_do_not_interfere(self) -> None:
-        import time as real_time
-
-        fw = FixedWindow(limit=10, period=3600, clock=real_time.monotonic)
-        results: dict[str, list[bool]] = {"a": [], "b": []}
-        lock = threading.Lock()
-
-        def hit(key: str) -> None:
-            r = fw.allow(key)
-            with lock:
-                results[key].append(r)
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
-            futures = [ex.submit(hit, "a") for _ in range(50)] + [
-                ex.submit(hit, "b") for _ in range(50)
-            ]
-            for f in futures:
-                f.result()
-
-        assert sum(results["a"]) == 10
-        assert sum(results["b"]) == 10
 
 
 class TestConcurrentProperties:

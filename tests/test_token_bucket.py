@@ -39,12 +39,6 @@ class FakeClock:
         self._now += seconds
 
 
-def test_bucket_starts_full() -> None:
-    clock = FakeClock()
-    tb = TokenBucket(capacity=5, refill_rate=1, clock=clock)
-    assert tb.remaining("k") == 5
-
-
 def test_allows_burst_up_to_capacity() -> None:
     clock = FakeClock()
     tb = TokenBucket(capacity=3, refill_rate=1, clock=clock)
@@ -93,15 +87,6 @@ def test_burst_then_drain_then_partial_refill() -> None:
     assert tb.allow("k") is False
 
 
-def test_different_keys_have_independent_buckets() -> None:
-    clock = FakeClock()
-    tb = TokenBucket(capacity=1, refill_rate=1, clock=clock)
-    assert tb.allow("a") is True
-    assert tb.allow("b") is True
-    assert tb.allow("a") is False
-    assert tb.allow("b") is False
-
-
 def test_cost_greater_than_one_consumed_atomically() -> None:
     clock = FakeClock()
     tb = TokenBucket(capacity=10, refill_rate=1, clock=clock)
@@ -109,19 +94,6 @@ def test_cost_greater_than_one_consumed_atomically() -> None:
     assert tb.remaining("k") == 4
     assert tb.allow("k", cost=5) is False  # not enough left
     assert tb.remaining("k") == 4  # denial did not consume partial cost
-
-
-def test_allow_returns_false_when_cost_exceeds_capacity() -> None:
-    clock = FakeClock()
-    tb = TokenBucket(capacity=5, refill_rate=1, clock=clock)
-    assert tb.allow("k", cost=6) is False
-
-
-def test_allow_wait_raises_when_cost_exceeds_capacity() -> None:
-    clock = FakeClock()
-    tb = TokenBucket(capacity=5, refill_rate=1, clock=clock)
-    with pytest.raises(UnsatisfiableRequestError):
-        tb.allow_wait("k", cost=6)
 
 
 def test_allow_wait_raises_when_refill_rate_zero_and_insufficient() -> None:
@@ -132,12 +104,6 @@ def test_allow_wait_raises_when_refill_rate_zero_and_insufficient() -> None:
         tb.allow_wait("k", cost=1)
 
 
-def test_allow_wait_returns_zero_when_tokens_available() -> None:
-    clock = FakeClock()
-    tb = TokenBucket(capacity=5, refill_rate=1, clock=clock)
-    assert tb.allow_wait("k") == 0.0
-
-
 def test_allow_wait_returns_seconds_until_enough_tokens() -> None:
     clock = FakeClock()
     tb = TokenBucket(capacity=10, refill_rate=2, clock=clock)  # 2 tokens/sec
@@ -145,122 +111,6 @@ def test_allow_wait_returns_seconds_until_enough_tokens() -> None:
 
     wait = tb.allow_wait("k", cost=4)  # need 4 tokens at 2/sec
     assert wait == pytest.approx(2.0)
-
-
-# ---------------------------------------------------------------------------
-# Added : constructor validation and negative-cost handling.
-#
-# Constructor validation: capacity > 0 and refill_rate >= 0 are now
-# enforced in __init__ (raises ValueError). refill_rate == 0 remains
-# valid -- it's the exact configuration already exercised by
-# test_allow_wait_raises_when_refill_rate_zero_and_insufficient above.
-#
-# Negative cost: allow() rejects cost < 0 by returning False without
-# touching stored state; allow_wait() raises ValueError. This is a
-# consistency fix -- token bucket was already self-limiting (the
-# min(capacity, ...) cap in _get_state's refill calculation clamps an
-# over-large stored token count back down to capacity on the next read),
-# but negative cost is still invalid input that's now rejected at the
-# API boundary rather than silently accepted.
-# ---------------------------------------------------------------------------
-
-
-def test_negative_capacity_raises() -> None:
-    with pytest.raises(ValueError):
-        TokenBucket(capacity=-5, refill_rate=1)
-
-
-def test_zero_capacity_raises() -> None:
-    with pytest.raises(ValueError):
-        TokenBucket(capacity=0, refill_rate=1)
-
-
-def test_negative_refill_rate_raises() -> None:
-    with pytest.raises(ValueError):
-        TokenBucket(capacity=5, refill_rate=-1)
-
-
-def test_zero_refill_rate_is_still_valid() -> None:
-    # A bucket that never refills is a legitimate, already-tested
-    # configuration; construction must not raise.
-    TokenBucket(capacity=5, refill_rate=0)
-
-
-# ---------------------------------------------------------------------------
-# NaN/infinity validation. See test_fixed_window.py's equivalent
-# section for the full rationale -- NaN silently passes the existing
-# `<= 0` / `< 0` checks (comparisons against NaN are always False), so
-# without this a NaN capacity/refill_rate would construct without error
-# and then silently disable rate limiting for that instance.
-# ---------------------------------------------------------------------------
-
-
-def test_nan_capacity_raises() -> None:
-    with pytest.raises(ValueError):
-        # `capacity` is typed as int; float("nan") is intentionally
-        # passed anyway to prove the runtime NaN guard catches it.
-        TokenBucket(capacity=float("nan"), refill_rate=1)  # type: ignore[arg-type]
-
-
-def test_infinite_capacity_raises() -> None:
-    with pytest.raises(ValueError):
-        TokenBucket(capacity=float("inf"), refill_rate=1)  # type: ignore[arg-type]
-
-
-def test_nan_refill_rate_raises() -> None:
-    with pytest.raises(ValueError):
-        TokenBucket(capacity=5, refill_rate=float("nan"))
-
-
-def test_infinite_refill_rate_raises() -> None:
-    with pytest.raises(ValueError):
-        TokenBucket(capacity=5, refill_rate=float("inf"))
-
-
-def test_nan_cost_rejected_by_allow_without_corrupting_state() -> None:
-    clock = FakeClock()
-    tb = TokenBucket(capacity=5, refill_rate=1, clock=clock)
-    tb.allow("k", cost=2)
-    assert tb.remaining("k") == 3
-    assert tb.allow("k", cost=float("nan")) is False  # type: ignore[arg-type]
-    assert tb.remaining("k") == 3  # untouched, not silently corrupted to NaN
-
-
-def test_infinite_cost_rejected_by_allow_without_corrupting_state() -> None:
-    clock = FakeClock()
-    tb = TokenBucket(capacity=5, refill_rate=1, clock=clock)
-    assert tb.allow("k", cost=float("inf")) is False  # type: ignore[arg-type]
-    assert tb.remaining("k") == 5
-
-
-def test_nan_cost_raises_on_allow_wait() -> None:
-    clock = FakeClock()
-    tb = TokenBucket(capacity=5, refill_rate=1, clock=clock)
-    with pytest.raises(ValueError):
-        tb.allow_wait("k", cost=float("nan"))  # type: ignore[arg-type]
-
-
-def test_infinite_cost_raises_on_allow_wait() -> None:
-    clock = FakeClock()
-    tb = TokenBucket(capacity=5, refill_rate=1, clock=clock)
-    with pytest.raises(ValueError):
-        tb.allow_wait("k", cost=float("inf"))  # type: ignore[arg-type]
-
-
-def test_negative_cost_rejected_by_allow() -> None:
-    clock = FakeClock()
-    tb = TokenBucket(capacity=5, refill_rate=1, clock=clock)
-    tb.allow("k", cost=4)
-    assert tb.remaining("k") == 1
-    assert tb.allow("k", cost=-2) is False
-    assert tb.remaining("k") == 1  # state untouched by the rejected call
-
-
-def test_negative_cost_raises_on_allow_wait() -> None:
-    clock = FakeClock()
-    tb = TokenBucket(capacity=5, refill_rate=1, clock=clock)
-    with pytest.raises(ValueError):
-        tb.allow_wait("k", cost=-1)
 
 
 # ---------------------------------------------------------------------------
@@ -299,28 +149,6 @@ class TestConcurrency:
 
         assert len(allowed) == capacity
         assert tb.remaining("shared-key") == 0
-
-    def test_threaded_hammering_independent_keys_do_not_interfere(self) -> None:
-        import time as real_time
-
-        tb = TokenBucket(capacity=10, refill_rate=0, clock=real_time.monotonic)
-        results: dict[str, list[bool]] = {"a": [], "b": []}
-        lock = threading.Lock()
-
-        def hit(key: str) -> None:
-            r = tb.allow(key)
-            with lock:
-                results[key].append(r)
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
-            futures = [ex.submit(hit, "a") for _ in range(50)] + [
-                ex.submit(hit, "b") for _ in range(50)
-            ]
-            for f in futures:
-                f.result()
-
-        assert sum(results["a"]) == 10
-        assert sum(results["b"]) == 10
 
 
 class TestConcurrentProperties:

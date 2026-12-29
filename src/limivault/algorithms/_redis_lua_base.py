@@ -44,7 +44,7 @@ from __future__ import annotations
 import math
 from typing import Any, Mapping
 
-from limivault.exceptions import is_pool_exhausted
+from limivault.exceptions import backend_error_kind
 from limivault.metrics import (
     AllowedEvent,
     BackendErrorEvent,
@@ -63,6 +63,16 @@ def reject_non_finite(value: float, name: str) -> None:
 
 def is_valid_cost_type(cost: int) -> bool:
     return isinstance(cost, int) and not isinstance(cost, bool)
+
+
+def redis_key(
+    prefix: str, algorithm: str, quota: int, rate: float, key: str
+) -> str:
+    """Redis key holding one limiter key's state. `quota` and `rate` (the
+    period, or the refill/leak rate) are part of the name, so two limits on
+    the same user, such as 10/s and 1000/h, never overwrite each other.
+    float() makes `60` and `60.0` give the same name."""
+    return f"{prefix}{algorithm}:{quota}:{float(rate)!r}:{key}"
 
 
 def validate_ttl_seconds(ttl_seconds: float) -> None:
@@ -138,7 +148,7 @@ def emit_error(
             cost=cost,
             error=error,
             timestamp=timestamp,
-            kind="busy" if is_pool_exhausted(error) else "unavailable",
+            kind=backend_error_kind(error),
         ),
     )
 

@@ -7,7 +7,7 @@ name = "limivault"
 version = "0.1.2"
 description = "A rate limiting library with multiple algorithms, sync/async support, and distributed backends"
 readme = "README.md"
-requires-python = ">=3.14"
+requires-python = ">=3.12"
 license = "MIT"
 keywords = ["rate-limiting", "redis", "token-bucket", "sliding-window"]
 authors = [
@@ -18,6 +18,8 @@ classifiers = [
     "Development Status :: 3 - Alpha",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Framework :: AsyncIO",
     "Topic :: Internet :: WWW/HTTP",
@@ -56,7 +58,7 @@ dev = [
 packages = ["src/limivault"]
 
 [tool.mypy]
-python_version = "3.14"
+python_version = "3.12"
 strict = true
 warn_unreachable = true
 warn_redundant_casts = true

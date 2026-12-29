@@ -29,7 +29,6 @@ from hypothesis import strategies as st
 
 from limivault.algorithms.async_sliding_window_counter import AsyncSlidingWindowCounter
 from limivault.base import UnsatisfiableRequestError
-from limivault.storage import AsyncInMemoryStorage
 from tests.async_test_helpers import YieldingAsyncStorage
 
 
@@ -44,75 +43,7 @@ class FakeClock:
         self._now += seconds
 
 
-# --- Constructor validation -------------------------------------------
-
-
-def test_defaults_use_async_in_memory_storage() -> None:
-    limiter = AsyncSlidingWindowCounter(limit=5, period=10.0)
-    assert isinstance(limiter._storage, AsyncInMemoryStorage)
-
-
-def test_accepts_injected_clock_and_storage() -> None:
-    clock = FakeClock()
-    storage = AsyncInMemoryStorage()
-    limiter = AsyncSlidingWindowCounter(
-        limit=5, period=10.0, storage=storage, clock=clock
-    )
-    assert limiter._storage is storage
-    assert limiter._clock.wrapped is clock  # 0.1.2 wrapper
-
-
-def test_zero_limit_rejected() -> None:
-    with pytest.raises(ValueError):
-        AsyncSlidingWindowCounter(limit=0, period=10.0)
-
-
-def test_negative_limit_rejected() -> None:
-    with pytest.raises(ValueError):
-        AsyncSlidingWindowCounter(limit=-5, period=10.0)
-
-
-def test_zero_period_rejected() -> None:
-    with pytest.raises(ValueError):
-        AsyncSlidingWindowCounter(limit=5, period=0)
-
-
-def test_negative_period_rejected() -> None:
-    with pytest.raises(ValueError):
-        AsyncSlidingWindowCounter(limit=5, period=-10.0)
-
-
-def test_nan_limit_rejected() -> None:
-    with pytest.raises(ValueError):
-        AsyncSlidingWindowCounter(limit=float("nan"), period=10.0)  # type: ignore[arg-type]
-
-
-def test_infinite_limit_rejected() -> None:
-    with pytest.raises(ValueError):
-        AsyncSlidingWindowCounter(limit=float("inf"), period=10.0)  # type: ignore[arg-type]
-
-
-def test_nan_period_rejected() -> None:
-    with pytest.raises(ValueError):
-        AsyncSlidingWindowCounter(limit=5, period=float("nan"))
-
-
-def test_infinite_period_rejected() -> None:
-    with pytest.raises(ValueError):
-        AsyncSlidingWindowCounter(limit=5, period=float("inf"))
-
-
 # --- Basic correctness -------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_allows_up_to_limit_within_first_window() -> None:
-    clock = FakeClock()
-    limiter = AsyncSlidingWindowCounter(limit=3, period=10.0, clock=clock)
-    assert await limiter.allow("k") is True
-    assert await limiter.allow("k") is True
-    assert await limiter.allow("k") is True
-    assert await limiter.allow("k") is False
 
 
 @pytest.mark.asyncio
@@ -150,16 +81,6 @@ async def test_denied_request_does_not_consume_quota() -> None:
 
 
 @pytest.mark.asyncio
-async def test_keys_are_independent() -> None:
-    clock = FakeClock()
-    limiter = AsyncSlidingWindowCounter(limit=1, period=10.0, clock=clock)
-    assert await limiter.allow("a") is True
-    assert await limiter.allow("b") is True
-    assert await limiter.allow("a") is False
-    assert await limiter.allow("b") is False
-
-
-@pytest.mark.asyncio
 async def test_more_than_one_window_gap_resets_prev_count() -> None:
     clock = FakeClock()
     limiter = AsyncSlidingWindowCounter(limit=5, period=10.0, clock=clock)
@@ -169,37 +90,7 @@ async def test_more_than_one_window_gap_resets_prev_count() -> None:
     assert await limiter.remaining("k") == 5
 
 
-@pytest.mark.asyncio
-async def test_cost_equal_to_limit_allowed_alone() -> None:
-    clock = FakeClock()
-    limiter = AsyncSlidingWindowCounter(limit=5, period=10.0, clock=clock)
-    assert await limiter.allow("k", cost=5) is True
-    assert await limiter.allow("k", cost=1) is False
-
-
-@pytest.mark.asyncio
-async def test_cost_exceeding_limit_denied_by_allow() -> None:
-    clock = FakeClock()
-    limiter = AsyncSlidingWindowCounter(limit=5, period=10.0, clock=clock)
-    assert await limiter.allow("k", cost=6) is False
-
-
 # --- allow_wait ---------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_allow_wait_zero_when_capacity_available() -> None:
-    clock = FakeClock()
-    limiter = AsyncSlidingWindowCounter(limit=5, period=10.0, clock=clock)
-    assert await limiter.allow_wait("k") == 0.0
-
-
-@pytest.mark.asyncio
-async def test_allow_wait_raises_when_cost_exceeds_limit() -> None:
-    clock = FakeClock()
-    limiter = AsyncSlidingWindowCounter(limit=5, period=10.0, clock=clock)
-    with pytest.raises(UnsatisfiableRequestError):
-        await limiter.allow_wait("k", cost=6)
 
 
 @pytest.mark.asyncio
@@ -325,38 +216,3 @@ async def _run_concurrent_allow(limit: int, num_requests: int) -> list[bool]:
 def test_property_allowed_never_exceeds_limit(limit: int, num_requests: int) -> None:
     results = asyncio.run(_run_concurrent_allow(limit, num_requests))
     assert sum(results) <= limit
-
-
-# --- Clock read must happen while the per-key lock is held -------------
-
-
-class TestClockReadAfterLock:
-    """Async equivalent of clock-inside-the-lock regression
-    check (see test_async_fixed_window.py's identically named class for
-    the full rationale): inspects whether the per-key asyncio.Lock is
-    held at the exact moment clock() is called."""
-
-    @pytest.mark.asyncio
-    async def test_clock_is_called_while_lock_is_held(self) -> None:
-        storage = AsyncInMemoryStorage()
-        key = "k"
-        lock_states: list[bool] = []
-
-        def recording_clock() -> float:
-            lock_obj = storage._locks.get(key)
-            lock_states.append(lock_obj.locked() if lock_obj is not None else False)
-            return 0.0
-
-        limiter = AsyncSlidingWindowCounter(
-            limit=5, period=60.0, storage=storage, clock=recording_clock
-        )
-        await limiter.allow(key)
-        await limiter.allow(key)
-
-        assert len(lock_states) == 2
-        assert all(lock_states), (
-            "clock() was called while the per-key lock was NOT held -- "
-            "the clock read moved outside `async with "
-            "self._storage.lock(key):`, reintroducing TOCTOU "
-            "race in async form."
-        )

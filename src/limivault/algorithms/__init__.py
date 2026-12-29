@@ -5,13 +5,8 @@
 
 The classes are exported lazily (PEP 562 module `__getattr__`): a name
 is only imported from its submodule the first time it is accessed.
-That is deliberate. Each algorithm module binds its structlog logger at
-import time, and a logger bound before `configure_logging()` runs keeps
-the old log level (see limivault/cli.py and the benchmarks/ scripts, which
-call `configure_logging(level=WARNING)` before importing any algorithm).
-If this package imported every algorithm eagerly, merely importing any
-`limivault.algorithms.<module>` would bind all of them first and defeat
-that ordering.
+That keeps `import limivault` cheap: using one algorithm does not import
+the other modules.
 
 Families:
   - in-memory, sync:     FixedWindow, TokenBucket, SlidingWindowLog,

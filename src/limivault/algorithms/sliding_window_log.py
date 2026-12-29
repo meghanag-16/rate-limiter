@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import math
 import time
+from collections import deque
 from typing import Callable
 
 from limivault._clock import non_decreasing
@@ -80,28 +81,30 @@ class SlidingWindowLog(RateLimiter):
         self._clock = non_decreasing(clock)
         self._metrics = metrics if metrics is not None else default_metrics_hook()
 
-    def _get_log(self, key: str, now: float) -> list[tuple[float, int]]:
-        state = self._storage.get(key)
-        if state is None:
-            return []
-        entries: list[tuple[float, int]] = state["entries"]
-        cutoff = now - self._period
-        return [(ts, c) for ts, c in entries if ts > cutoff]
-
-    def _get_log_with_diagnostics(
+    def _load(
         self, key: str, now: float
-    ) -> tuple[list[tuple[float, int]], int, int]:
-        """Like `_get_log`, but also reports the pre-prune entry count
-        and how many entries expired out of the window this call --
-        the actual "transition" (expiry/cleanup) a debug reader needs
-        to see. Returns (kept_entries, entries_before, expired_count)."""
+    ) -> tuple[deque[tuple[float, int]], int, int]:
+        """Return (live entries, their total cost, entries expired now).
+
+        Entries are appended in time order under the lock, so expired ones
+        are always at the left end. `total` is stored beside them, so no
+        call has to scan or sum the whole window: each entry is added once
+        and removed once.
+        """
         state = self._storage.get(key)
         if state is None:
-            return [], 0, 0
-        entries: list[tuple[float, int]] = state["entries"]
+            return deque(), 0, 0
+        entries: deque[tuple[float, int]] = state["entries"]
+        total: int = state["total"]
         cutoff = now - self._period
-        kept = [(ts, c) for ts, c in entries if ts > cutoff]
-        return kept, len(entries), len(entries) - len(kept)
+        expired = 0
+        while entries and entries[0][0] <= cutoff:
+            total -= entries.popleft()[1]
+            expired += 1
+        # remaining()/allow_wait() prune without calling set(), so keep the
+        # stored total in step with the pruned entries.
+        state["total"] = total
+        return entries, total, expired
 
     def allow(self, key: str, cost: int = 1) -> bool:
         if not _is_valid_cost_type(cost):
@@ -114,18 +117,20 @@ class SlidingWindowLog(RateLimiter):
         try:
             with self._storage.lock(key):
                 now = self._clock()
-                entries, entries_before, expired_count = (
-                    self._get_log_with_diagnostics(key, now)
-                )
-                current_total = sum(c for _, c in entries)
+                entries, current_total, expired_count = self._load(key, now)
+                entries_before = len(entries) + expired_count
                 if current_total + cost > self._limit:
-                    self._storage.set(key, {"entries": entries})
+                    self._storage.set(
+                        key, {"entries": entries, "total": current_total}
+                    )
                     allowed = False
                     final_total = current_total
                     final_count = len(entries)
                 else:
                     entries.append((now, cost))
-                    self._storage.set(key, {"entries": entries})
+                    self._storage.set(
+                        key, {"entries": entries, "total": current_total + cost}
+                    )
                     allowed = True
                     final_total = current_total + cost
                     final_count = len(entries)
@@ -202,20 +207,18 @@ class SlidingWindowLog(RateLimiter):
             )
         with self._storage.lock(key):
             now = self._clock()
-            entries = self._get_log(key, now)
-            current_total = sum(c for _, c in entries)
+            entries, current_total, _ = self._load(key, now)
             if current_total + cost <= self._limit:
                 return 0.0
-            sorted_entries = sorted(entries, key=lambda e: e[0])
             running_total = current_total
-            for ts, entry_cost in sorted_entries:
+            for ts, entry_cost in entries:
                 running_total -= entry_cost
                 if running_total + cost <= self._limit:
                     return max(0.0, (ts + self._period) - now)
-            return max(0.0, (sorted_entries[-1][0] + self._period) - now)
+            return max(0.0, (entries[-1][0] + self._period) - now)
 
     def remaining(self, key: str) -> int:
         with self._storage.lock(key):
             now = self._clock()
-            entries = self._get_log(key, now)
-            return self._limit - sum(c for _, c in entries)
+            _, total, _ = self._load(key, now)
+            return self._limit - total

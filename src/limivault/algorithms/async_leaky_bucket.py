@@ -244,6 +244,8 @@ class AsyncLeakyBucketQueue(AsyncRateLimiter):
         new_depth = max(0, depth - drained)
         if drained > 0 and self._leak_rate > 0:
             last_drain = last_drain + drained / self._leak_rate
+        if new_depth == 0:
+            last_drain = now  # empty queue: restart the drain schedule
         return new_depth, last_drain
 
     async def _get_state_with_diagnostics(
@@ -263,6 +265,8 @@ class AsyncLeakyBucketQueue(AsyncRateLimiter):
         depth_after_drain = max(0, depth_before - drained_count)
         if drained_count > 0 and self._leak_rate > 0:
             last_drain = last_drain + drained_count / self._leak_rate
+        if depth_after_drain == 0:
+            last_drain = now  # empty queue: restart the drain schedule
         return depth_after_drain, last_drain, depth_before, elapsed, drained_count
 
     async def allow(self, key: str, cost: int = 1) -> bool:

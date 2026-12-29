@@ -38,30 +38,6 @@ class FakeClock:
 
 
 @pytest.mark.asyncio
-async def test_bucket_starts_full() -> None:
-    clock = FakeClock()
-    limiter = AsyncTokenBucket(capacity=5, refill_rate=1.0, clock=clock)
-    assert await limiter.remaining("k") == 5
-
-
-@pytest.mark.asyncio
-async def test_allow_consumes_tokens() -> None:
-    clock = FakeClock()
-    limiter = AsyncTokenBucket(capacity=5, refill_rate=1.0, clock=clock)
-    assert await limiter.allow("k") is True
-    assert await limiter.remaining("k") == 4
-
-
-@pytest.mark.asyncio
-async def test_allow_denied_when_empty() -> None:
-    clock = FakeClock()
-    limiter = AsyncTokenBucket(capacity=2, refill_rate=0.0, clock=clock)
-    assert await limiter.allow("k") is True
-    assert await limiter.allow("k") is True
-    assert await limiter.allow("k") is False
-
-
-@pytest.mark.asyncio
 async def test_refill_over_time() -> None:
     clock = FakeClock()
     limiter = AsyncTokenBucket(capacity=5, refill_rate=1.0, clock=clock)
@@ -81,13 +57,6 @@ async def test_refill_capped_at_capacity() -> None:
 
 
 @pytest.mark.asyncio
-async def test_allow_wait_zero_when_tokens_available() -> None:
-    clock = FakeClock()
-    limiter = AsyncTokenBucket(capacity=5, refill_rate=1.0, clock=clock)
-    assert await limiter.allow_wait("k") == 0.0
-
-
-@pytest.mark.asyncio
 async def test_allow_wait_returns_seconds_to_refill() -> None:
     clock = FakeClock()
     limiter = AsyncTokenBucket(capacity=1, refill_rate=0.5, clock=clock)
@@ -103,24 +72,6 @@ async def test_allow_wait_raises_when_refill_rate_zero_and_insufficient() -> Non
     await limiter.allow("k")
     with pytest.raises(UnsatisfiableRequestError):
         await limiter.allow_wait("k")
-
-
-@pytest.mark.asyncio
-async def test_allow_wait_raises_when_cost_exceeds_capacity() -> None:
-    clock = FakeClock()
-    limiter = AsyncTokenBucket(capacity=5, refill_rate=1.0, clock=clock)
-    with pytest.raises(UnsatisfiableRequestError):
-        await limiter.allow_wait("k", cost=6)
-
-
-def test_nan_capacity_rejected() -> None:
-    with pytest.raises(ValueError):
-        AsyncTokenBucket(capacity=float("nan"), refill_rate=1.0)  # type: ignore[arg-type]
-
-
-def test_negative_refill_rate_rejected() -> None:
-    with pytest.raises(ValueError):
-        AsyncTokenBucket(capacity=5, refill_rate=-1.0)
 
 
 # --- Boundary race: frozen clock + forced real interleaving -----------

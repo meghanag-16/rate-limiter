@@ -6,7 +6,7 @@ checks in test_metrics.py.
 Flagged in review as a real gap: "Core behavior tested, but not every
 implementation equivalently." test_metrics.py's spot checks proved the
 wiring pattern works at all; this file proves it was actually APPLIED
-identically to every algorithm file, the same way test_cost_contract.py
+identically to every algorithm file, the same way test_contract.py
 and test_async_cost_contract.py already do for the cost-handling
 contract (looping over every algorithm with a shared assertion, rather
 than hoping each file was edited the same way by inspection alone).

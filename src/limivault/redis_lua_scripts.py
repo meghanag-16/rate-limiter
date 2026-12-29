@@ -4,7 +4,25 @@ limiters (see each algorithms/redis_lua_*.py / async_redis_lua_*.py
 file for the concrete classes).
 
 --------------------------------------------------------------------
-CHANGELOG -- v4 (this pass): TTL MUST BE AN INTEGER BEFORE EXPIRE
+CHANGELOG -- v5 (0.1.2): CLOCK STEPS, FRACTIONAL PERIODS, TIMESTAMPS
+--------------------------------------------------------------------
+1. Redis TIME is wall-clock time and can step backwards (NTP). The
+   window scripts used to treat an earlier window as a new one and hand
+   out a fresh quota. They now stay in the stored window, and the leaky
+   bucket meter never moves `last_leak` back. While the clock is behind,
+   a denied call does not refresh the TTL, so a key written during a
+   bogus jump into the future still expires instead of locking the
+   client out for good.
+2. SLIDING_WINDOW_COUNTER counts windows apart (rounded) instead of
+   comparing floats. With periods such as 0.1 the old comparison often
+   failed and dropped the previous window's count.
+3. `now` is returned as a string. Redis truncates Lua numbers in replies
+   to integers, so metrics timestamps used to lose their fraction.
+4. LEAKY_BUCKET_QUEUE restarts its drain schedule when the queue is
+   empty, so an idle key cannot admit two requests back to back.
+
+--------------------------------------------------------------------
+CHANGELOG -- v4: TTL MUST BE AN INTEGER BEFORE EXPIRE
 --------------------------------------------------------------------
 Every script parses `ttl = tonumber(ARGV[5])` and passes it straight
 to `redis.call('EXPIRE', key, ttl)`. Redis's EXPIRE requires an
@@ -234,6 +252,7 @@ FALLBACK_TTL_SECONDS = 3600.0
 _NOW_PREAMBLE = r"""
 local __t = redis.call('TIME')
 local now = tonumber(__t[1]) + (tonumber(__t[2]) / 1000000.0)
+local now_text = string.format('%.6f', now)
 """
 
 
@@ -262,14 +281,14 @@ if refill_rate <= 0 then
         if mode == "0" then
             redis.call('EXPIRE', key, ttl)
         end
-        return {0, 0, capacity - used, now}
+        return {0, 0, capacity - used, now_text}
     end
     if mode == "0" then
         redis.call('SET', key, used + cost)
         redis.call('EXPIRE', key, ttl)
-        return {1, cost, capacity - (used + cost), now}
+        return {1, cost, capacity - (used + cost), now_text}
     else
-        return {1, cost, capacity - used, now}
+        return {1, cost, capacity - used, now_text}
     end
 end
 
@@ -295,7 +314,7 @@ if allow_at > now then
     local tokens_now = capacity - math.max(
         0, math.ceil((tat - now) / emission_interval)
     )
-    return {0, 0, tokens_now, now}
+    return {0, 0, tokens_now, now_text}
 end
 
 if mode == "0" then
@@ -305,7 +324,7 @@ end
 local tokens_after = capacity - math.max(
     0, math.ceil((new_tat - now) / emission_interval)
 )
-return {1, cost, tokens_after, now}
+return {1, cost, tokens_after, now_text}
 """
 
 
@@ -328,6 +347,10 @@ local window_start = math.floor(now / period) * period
 local data = redis.call('HMGET', key, 'window_start', 'count')
 local stored_window = tonumber(data[1])
 local count = tonumber(data[2]) or 0
+local behind = stored_window ~= nil and stored_window > window_start
+if behind then
+    window_start = stored_window
+end
 if stored_window == nil or stored_window ~= window_start then
     count = 0
 end
@@ -335,17 +358,19 @@ end
 if count + cost > limit then
     if mode == "0" then
         redis.call('HSET', key, 'window_start', window_start, 'count', count)
-        redis.call('EXPIRE', key, ttl)
+        if not behind then
+            redis.call('EXPIRE', key, ttl)
+        end
     end
-    return {0, 0, limit - count, now}
+    return {0, 0, limit - count, now_text}
 end
 
 if mode == "0" then
     redis.call('HSET', key, 'window_start', window_start, 'count', count + cost)
     redis.call('EXPIRE', key, ttl)
-    return {1, cost, limit - (count + cost), now}
+    return {1, cost, limit - (count + cost), now_text}
 else
-    return {1, cost, limit - count, now}
+    return {1, cost, limit - count, now_text}
 end
 """
 
@@ -370,13 +395,17 @@ local data = redis.call('HMGET', key, 'window_start', 'count', 'prev_count')
 local stored_window = tonumber(data[1])
 local count = tonumber(data[2]) or 0
 local prev_count = tonumber(data[3]) or 0
+local behind = stored_window ~= nil and stored_window > window_start
+if behind then
+    window_start = stored_window
+end
 
 if stored_window == nil then
     count = 0
     prev_count = 0
 elseif stored_window == window_start then
     -- same window, count/prev_count already correct
-elseif stored_window == window_start - period then
+elseif math.floor((window_start - stored_window) / period + 0.5) == 1 then
     prev_count = count
     count = 0
 else
@@ -384,7 +413,7 @@ else
     prev_count = 0
 end
 
-local elapsed = now - window_start
+local elapsed = math.max(0.0, now - window_start)
 local overlap = math.max(0.0, (period - elapsed) / period)
 local weighted = count + prev_count * overlap
 
@@ -394,9 +423,11 @@ if weighted + cost > limit then
             'HSET', key, 'window_start', window_start, 'count', count,
             'prev_count', prev_count
         )
-        redis.call('EXPIRE', key, ttl)
+        if not behind then
+            redis.call('EXPIRE', key, ttl)
+        end
     end
-    return {0, 0, limit - weighted, now}
+    return {0, 0, limit - weighted, now_text}
 end
 
 if mode == "0" then
@@ -405,9 +436,9 @@ if mode == "0" then
         'prev_count', prev_count
     )
     redis.call('EXPIRE', key, ttl)
-    return {1, cost, limit - (weighted + cost), now}
+    return {1, cost, limit - (weighted + cost), now_text}
 else
-    return {1, cost, limit - weighted, now}
+    return {1, cost, limit - weighted, now_text}
 end
 """
 
@@ -434,24 +465,28 @@ if last_leak == nil then
     volume = 0.0
 end
 
+local behind = last_leak > now
+local leak_mark = math.max(now, last_leak)
 local elapsed = math.max(0.0, now - last_leak)
 local leaked = elapsed * leak_rate
 volume = math.max(0.0, volume - leaked)
 
 if volume + cost > capacity then
     if mode == "0" then
-        redis.call('HSET', key, 'volume', volume, 'last_leak', now)
-        redis.call('EXPIRE', key, ttl)
+        redis.call('HSET', key, 'volume', volume, 'last_leak', leak_mark)
+        if not behind then
+            redis.call('EXPIRE', key, ttl)
+        end
     end
-    return {0, 0, capacity - volume, now}
+    return {0, 0, capacity - volume, now_text}
 end
 
 if mode == "0" then
-    redis.call('HSET', key, 'volume', volume + cost, 'last_leak', now)
+    redis.call('HSET', key, 'volume', volume + cost, 'last_leak', leak_mark)
     redis.call('EXPIRE', key, ttl)
-    return {1, cost, capacity - (volume + cost), now}
+    return {1, cost, capacity - (volume + cost), now_text}
 else
-    return {1, cost, capacity - volume, now}
+    return {1, cost, capacity - volume, now_text}
 end
 """
 
@@ -487,21 +522,24 @@ depth = math.max(0, depth - drained)
 if drained > 0 and leak_rate > 0 then
     last_drain = last_drain + (drained / leak_rate)
 end
+if depth == 0 then
+    last_drain = math.max(now, last_drain)
+end
 
 if depth + cost > capacity then
     if mode == "0" then
         redis.call('HSET', key, 'depth', depth, 'last_drain', last_drain)
         redis.call('EXPIRE', key, ttl)
     end
-    return {0, 0, capacity - depth, now}
+    return {0, 0, capacity - depth, now_text}
 end
 
 if mode == "0" then
     redis.call('HSET', key, 'depth', depth + cost, 'last_drain', last_drain)
     redis.call('EXPIRE', key, ttl)
-    return {1, cost, capacity - (depth + cost), now}
+    return {1, cost, capacity - (depth + cost), now_text}
 else
-    return {1, cost, capacity - depth, now}
+    return {1, cost, capacity - depth, now_text}
 end
 """
 
@@ -544,15 +582,15 @@ if total + cost > limit then
     if mode == "0" then
         redis.call('EXPIRE', key, ttl)
     end
-    return {0, 0, limit - total, now}
+    return {0, 0, limit - total, now_text}
 end
 
 if mode == "0" then
     local member = cost .. ':' .. tostring(now) .. ':' .. suffix
     redis.call('ZADD', key, now, member)
     redis.call('EXPIRE', key, ttl)
-    return {1, cost, limit - (total + cost), now}
+    return {1, cost, limit - (total + cost), now_text}
 else
-    return {1, cost, limit - total, now}
+    return {1, cost, limit - total, now_text}
 end
 """
