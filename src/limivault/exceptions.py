@@ -99,6 +99,18 @@ class BackendBusyError(BackendUnavailableError):
     ...
 
 
+class BackendRejectedError(BackendUnavailableError):
+    """Redis answered but refused the command (WRONGTYPE, OOM, READONLY,
+    no permission, a script error).
+
+    The server is reachable, so this is not an outage: it usually means a
+    configuration problem or another application writing to the limiter's
+    key. Failing open on it would silently stop limiting that key. Check
+    `err.__cause__` and raise an alert. Subclasses BackendUnavailableError,
+    so existing handlers keep working.
+    """
+
+
 def is_pool_exhausted(exc: BaseException) -> bool:
     """True if `exc` is redis-py's way of saying "no free connection in the
     pool" (see BackendBusyError). Accepts any exception; returns False for
@@ -115,12 +127,34 @@ def is_pool_exhausted(exc: BaseException) -> bool:
     )
 
 
+def is_rejected(exc: BaseException) -> bool:
+    """True if Redis replied with an error to the command itself. "Cluster
+    down" and "master down" replies are outages, so they do not count."""
+    import redis.exceptions
+
+    return isinstance(exc, redis.exceptions.ResponseError) and not isinstance(
+        exc,
+        (redis.exceptions.ClusterDownError, redis.exceptions.MasterDownError),
+    )
+
+
+def backend_error_kind(exc: BaseException) -> str:
+    """BackendErrorEvent.kind for a failed Redis call."""
+    if is_pool_exhausted(exc):
+        return "busy"
+    return "rejected" if is_rejected(exc) else "unavailable"
+
+
 def backend_error(exc: BaseException, message: str) -> BackendUnavailableError:
     """Build the exception to raise (`raise backend_error(exc, msg) from exc`)
     for a failed Redis call: BackendBusyError for pool exhaustion,
+    BackendRejectedError when Redis refused the command, and
     BackendUnavailableError for everything else."""
-    if is_pool_exhausted(exc):
+    kind = backend_error_kind(exc)
+    if kind == "busy":
         return BackendBusyError(f"{message} (connection pool exhausted)")
+    if kind == "rejected":
+        return BackendRejectedError(f"{message} (rejected by Redis: {exc})")
     return BackendUnavailableError(message)
 
 

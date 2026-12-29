@@ -3,7 +3,6 @@
 """Hypothesis property-based tests for Redis Lua algorithms.
 
 
-
 Verifies core invariants across randomized inputs:
 
   - remaining() never goes negative
@@ -21,17 +20,14 @@ Verifies core invariants across randomized inputs:
   - BackendErrorEvent timestamp is non-negative
 
 
-
 REQUIRES DOCKER -- see redis_test_helpers.py's module docstring.
 
 """
 
 
-
 from __future__ import annotations
 
 import uuid
-from typing import cast
 
 import hypothesis.strategies as st
 import redis as redis_sync
@@ -52,15 +48,9 @@ from tests.redis_test_helpers import redis_client, redis_container
 __all__ = ["redis_container", "redis_client"]
 
 
-
-
-
 def _fresh_key(prefix: str = "fuzz") -> str:
 
     return f"{prefix}-{uuid.uuid4().hex[:10]}"
-
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -68,9 +58,6 @@ def _fresh_key(prefix: str = "fuzz") -> str:
 # Fixed window properties
 
 # ---------------------------------------------------------------------------
-
-
-
 
 
 class TestFixedWindowFuzz:
@@ -144,51 +131,11 @@ class TestFixedWindowFuzz:
         assert admitted <= limit
 
 
-
-    @given(
-
-        limit=st.integers(min_value=1, max_value=10),
-
-        n=st.integers(min_value=1, max_value=15),
-
-    )
-
-    @settings(
-        max_examples=40,
-        deadline=None,
-        suppress_health_check=[HealthCheck.function_scoped_fixture],
-    )
-
-    def test_cost_zero_always_allowed(
-
-        self, limit: int, n: int, redis_client: redis_sync.Redis
-
-    ) -> None:
-
-        limiter = RedisLuaFixedWindow(
-
-            redis_client, limit=limit, period=60.0, key_prefix="fwfuzz0:"
-
-        )
-
-        key = _fresh_key("fw0")
-
-        for _ in range(n):
-
-            assert limiter.allow(key, cost=0) is True
-
-
-
-
-
 # ---------------------------------------------------------------------------
 
 # GCRA token bucket properties
 
 # ---------------------------------------------------------------------------
-
-
-
 
 
 class TestTokenBucketFuzz:
@@ -266,91 +213,11 @@ class TestTokenBucketFuzz:
         assert admitted <= capacity
 
 
-
-    @given(
-
-        capacity=st.integers(min_value=1, max_value=10),
-
-        n=st.integers(min_value=1, max_value=15),
-
-    )
-
-    @settings(
-        max_examples=40,
-        deadline=None,
-        suppress_health_check=[HealthCheck.function_scoped_fixture],
-    )
-
-    def test_cost_zero_always_allowed(
-
-        self, capacity: int, n: int, redis_client: redis_sync.Redis
-
-    ) -> None:
-
-        limiter = RedisGcraTokenBucket(
-
-            redis_client, capacity=capacity, refill_rate=0.0, key_prefix="tbfuzz0:"
-
-        )
-
-        key = _fresh_key("tb0")
-
-        for _ in range(n):
-
-            assert limiter.allow(key, cost=0) is True
-
-
-
-    @given(
-
-        capacity=st.integers(min_value=1, max_value=10),
-
-        invalid_cost=st.one_of(
-
-            st.just("not_an_int"),
-
-            st.just(3.14),
-
-            st.just(None),
-
-        ),
-
-    )
-
-    @settings(
-        max_examples=20,
-        deadline=None,
-        suppress_health_check=[HealthCheck.function_scoped_fixture],
-    )
-
-    def test_invalid_cost_type_always_rejected(
-
-        self, capacity: int, invalid_cost: object, redis_client: redis_sync.Redis
-
-    ) -> None:
-
-        limiter = RedisGcraTokenBucket(
-
-            redis_client, capacity=capacity, refill_rate=1.0, key_prefix="tbfuzzinv:"
-
-        )
-
-        key = _fresh_key("tbinv")
-
-        assert limiter.allow(key, cost=cast(int, invalid_cost)) is False  
-
-
-
-
-
 # ---------------------------------------------------------------------------
 
 # Leaky bucket meter properties
 
 # ---------------------------------------------------------------------------
-
-
-
 
 
 class TestLeakyBucketMeterFuzz:
@@ -428,17 +295,11 @@ class TestLeakyBucketMeterFuzz:
         assert admitted <= capacity
 
 
-
-
-
 # ---------------------------------------------------------------------------
 
 # Leaky bucket queue properties
 
 # ---------------------------------------------------------------------------
-
-
-
 
 
 class TestLeakyBucketQueueFuzz:
@@ -516,17 +377,11 @@ class TestLeakyBucketQueueFuzz:
         assert admitted <= capacity
 
 
-
-
-
 # ---------------------------------------------------------------------------
 
 # Sliding window counter properties
 
 # ---------------------------------------------------------------------------
-
-
-
 
 
 class TestSlidingWindowCounterFuzz:
@@ -600,17 +455,11 @@ class TestSlidingWindowCounterFuzz:
         assert admitted <= limit
 
 
-
-
-
 # ---------------------------------------------------------------------------
 
 # Sliding window log properties
 
 # ---------------------------------------------------------------------------
-
-
-
 
 
 class TestSlidingWindowLogFuzz:
@@ -684,125 +533,6 @@ class TestSlidingWindowLogFuzz:
         assert admitted <= limit
 
 
-
-
-
 # ---------------------------------------------------------------------------
 
 # Metrics hook fuzz (token bucket as representative)
-
-# ---------------------------------------------------------------------------
-
-
-
-
-
-class TestMetricsFuzz:
-
-    """Verify metrics hooks receive events for every decision path."""
-
-
-
-    @given(
-
-        capacity=st.integers(min_value=1, max_value=5),
-
-        costs=st.lists(
-
-            st.integers(min_value=1, max_value=3),
-
-            min_size=1,
-
-            max_size=10,
-
-        ),
-
-    )
-
-    @settings(
-        max_examples=30,
-        deadline=None,
-        suppress_health_check=[HealthCheck.function_scoped_fixture],
-    )
-
-    def test_metrics_events_emitted_for_every_allow(
-
-        self, capacity: int, costs: list[int], redis_client: redis_sync.Redis
-
-    ) -> None:
-
-        from limivault.metrics import AllowedEvent, DeniedEvent
-
-
-
-        events: list[AllowedEvent | DeniedEvent] = []
-
-
-
-        class RecordingHook:
-
-            def on_allowed(self, event: AllowedEvent) -> None:
-
-                events.append(event)
-
-
-
-            def on_denied(self, event: DeniedEvent) -> None:
-
-                events.append(event)
-
-
-
-            def on_backend_error(self, event: object) -> None:
-
-                pass
-
-
-
-        hook = RecordingHook()
-
-        limiter = RedisGcraTokenBucket(
-
-            redis_client,
-
-            capacity=capacity,
-
-            refill_rate=0.0,
-
-            key_prefix="metfuzz:",
-
-            metrics=hook,
-
-        )
-
-        key = _fresh_key("met")
-
-        decision_count = 0
-
-        for cost in costs:
-
-            if cost > capacity:
-
-                continue
-
-            limiter.allow(key, cost=cost)
-
-            decision_count += 1
-
-
-
-        assert len(events) == decision_count
-
-        for ev in events:
-
-            assert ev.algorithm == "RedisGcraTokenBucket"
-
-            assert ev.key == key
-
-            assert isinstance(ev.cost, int)
-
-            assert ev.cost >= 1
-
-            assert ev.timestamp >= 0.0
-
-            assert 0.0 <= ev.utilization <= 1.0

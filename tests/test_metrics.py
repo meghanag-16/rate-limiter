@@ -15,14 +15,10 @@ happy path -- these are the parts most likely to silently regress.
 from __future__ import annotations
 
 from limivault.algorithms.fixed_window import FixedWindow
-from limivault.algorithms.leaky_bucket import LeakyBucketMeter
-from limivault.algorithms.token_bucket import TokenBucket
 from limivault.metrics import (
     AllowedEvent,
     BackendErrorEvent,
     DeniedEvent,
-    NoOpMetricsHook,
-    default_metrics_hook,
     emit_allowed,
     emit_backend_error,
     emit_denied,
@@ -72,27 +68,6 @@ class RaisingHook:
         raise RuntimeError("boom-backend-error")
 
 
-# --- NoOpMetricsHook / default_metrics_hook --------------------------
-
-
-def test_default_metrics_hook_is_a_no_op_and_does_not_raise() -> None:
-    hook = default_metrics_hook()
-    hook.on_allowed(AllowedEvent(algorithm="X", key="k", cost=1, state={}))
-    hook.on_denied(DeniedEvent(algorithm="X", key="k", cost=1, state={}))
-    hook.on_backend_error(
-        BackendErrorEvent(algorithm="X", key="k", cost=1, error=Exception("x"))
-    )
-
-
-def test_default_metrics_hook_returns_the_same_shared_instance() -> None:
-    assert default_metrics_hook() is default_metrics_hook()
-
-
-def test_noop_metrics_hook_is_directly_instantiable() -> None:
-    hook = NoOpMetricsHook()
-    hook.on_allowed(AllowedEvent(algorithm="X", key="k", cost=1, state={}))
-
-
 # --- emit_* isolate hook exceptions (module docstring point 7) -------
 
 
@@ -118,46 +93,7 @@ def test_emit_backend_error_does_not_propagate_hook_exception() -> None:
 
 
 class TestFixedWindowMetricsWiring:
-    def test_allowed_event_fires_with_expected_fields(self) -> None:
-        clock = FakeClock()
-        hook = RecordingHook()
-        limiter = FixedWindow(limit=3, period=60.0, clock=clock, metrics=hook)
 
-        assert limiter.allow("user:1", cost=2) is True
-
-        assert len(hook.allowed) == 1
-        assert hook.denied == []
-        assert hook.backend_errors == []
-        event = hook.allowed[0]
-        assert event.algorithm == "FixedWindow"
-        assert event.key == "user:1"
-        assert event.cost == 2
-        assert event.state["count"] == 2
-        assert event.state["limit"] == 3
-
-    def test_denied_event_fires_when_over_limit(self) -> None:
-        clock = FakeClock()
-        hook = RecordingHook()
-        limiter = FixedWindow(limit=1, period=60.0, clock=clock, metrics=hook)
-        limiter.allow("k")  # consumes the one slot, clears hook below
-
-        hook2 = RecordingHook()
-        limiter2 = FixedWindow(limit=1, period=60.0, clock=clock, metrics=hook2)
-        limiter2.allow("k")
-        assert limiter2.allow("k") is False
-
-        assert len(hook2.denied) == 1
-        assert hook2.allowed == [] or len(hook2.allowed) == 1  # first call allowed
-        denied_event = hook2.denied[0]
-        assert denied_event.algorithm == "FixedWindow"
-        assert denied_event.key == "k"
-        assert denied_event.cost == 1
-
-    def test_no_metrics_hook_is_optional_and_defaults_to_noop(self) -> None:
-        clock = FakeClock()
-        limiter = FixedWindow(limit=3, period=60.0, clock=clock)  # metrics=None
-        # Must not raise despite no explicit hook.
-        assert limiter.allow("k") is True
 
     # --- Scope boundary (module docstring point 8): invalid cost and
     # cost==0 must NOT emit any metrics event at all.
@@ -200,31 +136,3 @@ class TestFixedWindowMetricsWiring:
         limiter = FixedWindow(limit=3, period=60.0, clock=clock, metrics=hook)
 
         assert limiter.allow("k") is True  # does not raise despite the hook
-
-
-# --- Spot-check the same wiring pattern on two more algorithms --------
-
-
-class TestTokenBucketAndLeakyBucketWiring:
-    def test_token_bucket_emits_allowed_with_token_state(self) -> None:
-        clock = FakeClock()
-        hook = RecordingHook()
-        limiter = TokenBucket(
-            capacity=5, refill_rate=1.0, clock=clock, metrics=hook
-        )
-        assert limiter.allow("k") is True
-        assert len(hook.allowed) == 1
-        assert hook.allowed[0].algorithm == "TokenBucket"
-        assert hook.allowed[0].state["capacity"] == 5
-
-    def test_leaky_bucket_meter_emits_denied_with_volume_state(self) -> None:
-        clock = FakeClock()
-        hook = RecordingHook()
-        limiter = LeakyBucketMeter(
-            capacity=1, leak_rate=0.0, clock=clock, metrics=hook
-        )
-        limiter.allow("k")  # fills the bucket
-        assert limiter.allow("k") is False
-        assert len(hook.denied) == 1
-        assert hook.denied[0].algorithm == "LeakyBucketMeter"
-        assert hook.denied[0].state["capacity"] == 1

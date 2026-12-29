@@ -89,45 +89,18 @@ it, so it is safe to discard (and the just-acquired lock is released
 immediately afterward, purely as bookkeeping hygiene, since it's about
 to be dropped from `_locks` anyway). If the non-blocking acquire fails,
 the lock is currently in someone's critical section and is NEVER
-evicted, regardless of how "idle" its last-used timestamp claims to be
-(a lock can only be "in use" or its timestamp would have just been
-refreshed by the caller who's using it -- see the race-window caveat
-below for the one exception to that reasoning).
+evicted, regardless of how "idle" its last-used timestamp claims to be.
 
-DOCUMENTED, ACCEPTED RACE WINDOW (read before assuming this is airtight):
-`InMemoryStorage.lock(key)` (via `_get_lock`) returns a bare
-`threading.Lock` object to the caller; the caller then separately does
-`with storage.lock(key):`, i.e. acquisition happens OUTSIDE the
-`_locks_guard`-protected section that looked up/created the lock and
-stamped its last-used time. There is therefore a narrow window --
-between `_get_lock()` returning a lock reference and that caller
-actually calling `.acquire()` on it -- during which the lock is
-technically idle-and-unlocked from the sweep's point of view, even
-though a caller is about to use it. If a sweep runs during that exact
-window and `lock_idle_seconds` has (implausibly) already elapsed since
-the timestamp was just refreshed a moment ago, eviction could in theory
-still occur, and a second caller for the same key arriving after that
-point would be handed a brand-new, different Lock object -- meaning the
-two callers would no longer share mutual exclusion for that key.
-This is accepted as a deliberate tradeoff, not silently ignored: with
-the default 300s idle threshold, this would require a sweep to land in
-a window of real scheduling delay measured in microseconds, immediately
-after a timestamp refresh, for the idle-check to somehow already exceed
-300 seconds -- not possible under the current design as written (the
-timestamp is refreshed to "now" at the same moment the lock reference
-is handed out, so the elapsed time at eviction-check time can only be
-suspiciously large if the *sweep itself* is running much later, at
-which point the caller holding the stale reference has almost
-certainly already finished or is itself stalled for an equally long
-time). The theoretical race is a consequence of `lock()` and the
-caller's `with` block being two separate steps rather than one atomic
-operation (true since Phase 1, unrelated to this fix), and closing it
-completely would require restructuring `lock()` into an async-style
-context manager that holds `_locks_guard` across the full acquire --
-which would serialize unrelated keys against each other and was
-rejected for that reason. Flagged here explicitly rather than left
-implicit, per the project's stated preference for surfacing rather
-than hiding this kind of edge case.
+REMOVED LOCKS ARE MARKED, SO NO RACE REMAINS (0.1.2):
+`lock(key)` hands out a lock that the caller acquires a moment later. If
+the sweep (or max_keys eviction) removed that lock in between, the caller
+would hold a stale lock while others used a new one for the same key.
+Both backends therefore re-check after acquiring:
+  - sync: `_KeyLock` carries a `removed` flag, set only while the remover
+    holds that lock. A caller that acquires a removed lock also takes the
+    key's current lock before entering its critical section.
+  - async: `_AsyncKeyLock` checks that its lock is still the registered
+    one after acquiring it, and otherwise starts again.
 
 CLOCK USED FOR SWEEP BOOKKEEPING: `InMemoryStorage` and
 `AsyncInMemoryStorage` now accept their own `clock: Callable[[], float]
@@ -344,6 +317,55 @@ def _stable_key_hash(key: str) -> int:
     return zlib.crc32(key.encode("utf-8"))
 
 
+class _KeyLock:
+    """One key's lock in the default (threading) mode.
+
+    `removed` is set, while holding the lock, when it is dropped from the
+    lock table. Entering a removed lock also enters the key's current lock,
+    so every caller for a key always shares one lock. Holding the removed
+    one meanwhile protects `_current` and cannot deadlock: the current lock
+    never waits for a removed one.
+    """
+
+    __slots__ = ("_storage", "_key", "_lock", "_current", "removed")
+
+    def __init__(self, storage: "InMemoryStorage", key: str) -> None:
+        self._storage = storage
+        self._key = key
+        self._lock = threading.Lock()
+        self._current: AbstractContextManager[bool] | None = None
+        self.removed = False
+
+    def acquire(self, blocking: bool = True) -> bool:
+        return self._lock.acquire(blocking)
+
+    def release(self) -> None:
+        self._lock.release()
+
+    def locked(self) -> bool:
+        return self._lock.locked()
+
+    def __enter__(self) -> bool:
+        self._lock.acquire()
+        if self.removed:
+            try:
+                current = self._storage._get_lock(self._key)
+                current.__enter__()
+            except BaseException:
+                self._lock.release()
+                raise
+            self._current = current
+        return True
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        current, self._current = self._current, None
+        try:
+            if current is not None:
+                current.__exit__(None, None, None)
+        finally:
+            self._lock.release()
+
+
 class InMemoryStorage(StorageBackend):
     """Dict-backed storage (sync).
 
@@ -361,8 +383,9 @@ class InMemoryStorage(StorageBackend):
     IPs on a public API). Two optional limits bound it:
 
     - max_keys: soft cap on stored keys. Setting a NEW key beyond the
-      cap evicts the least-recently-used key. Evicting a key RESETS its
-      limit (that client starts fresh), so pick a cap comfortably above
+      cap evicts the least-recently-used key together with its lock.
+      Evicting a key RESETS its limit (that client starts fresh), so
+      pick a cap comfortably above
       your number of concurrently active clients. "Soft": a decision
       already in flight for an evicted key re-inserts it.
     - state_idle_seconds: drop state not read or written for this long,
@@ -432,7 +455,7 @@ class InMemoryStorage(StorageBackend):
             # has no leak -- these are unused in this mode, kept as
             # None/0 so every branch of __init__ sets every attribute
             # referenced elsewhere in the class (mypy strict).
-            self._locks: dict[str, threading.Lock] | None = None
+            self._locks: dict[str, _KeyLock] | None = None
             self._locks_guard: threading.Lock | None = None
             self._lock_last_used: dict[str, float] | None = None
             self._sweep_call_count = 0
@@ -463,28 +486,30 @@ class InMemoryStorage(StorageBackend):
         """Evict idle, currently-unlocked entries from `_locks`.
 
         PRECONDITION: caller already holds `_locks_guard`. See module
-        docstring's "ELIGIBILITY" and "DOCUMENTED, ACCEPTED RACE
-        WINDOW" sections for exactly what "idle and unlocked" means
-        and the one race this does not fully close.
+        docstring's "ELIGIBILITY" section for exactly what "idle and
+        unlocked" means.
         """
         assert self._locks is not None and self._lock_last_used is not None  # nosec B101
         for key in list(self._locks.keys()):
             last_used = self._lock_last_used.get(key, now)
-            if now - last_used < self._lock_idle_seconds:
-                continue
-            lock = self._locks[key]
-            acquired = lock.acquire(blocking=False)
-            if not acquired:
-                # Currently in someone's critical section -- never
-                # evict, regardless of how stale the timestamp looks.
-                continue
-            try:
-                del self._locks[key]
-                self._lock_last_used.pop(key, None)
-            finally:
-                lock.release()
+            if now - last_used >= self._lock_idle_seconds:
+                self._remove_lock_locked(key)
         if self._state_idle_seconds is not None:
             self._sweep_idle_state(now)
+
+    def _remove_lock_locked(self, key: str) -> None:
+        """Drop `key`'s lock unless someone holds it right now.
+        PRECONDITION: caller already holds `_locks_guard`."""
+        assert self._locks is not None and self._lock_last_used is not None  # nosec B101
+        lock = self._locks.get(key)
+        if lock is None or not lock.acquire(blocking=False):
+            return
+        try:
+            lock.removed = True
+            del self._locks[key]
+            self._lock_last_used.pop(key, None)
+        finally:
+            lock.release()
 
     def _sweep_idle_state(self, now: float) -> None:
         """Drop stored state for keys unused for `state_idle_seconds`.
@@ -514,7 +539,7 @@ class InMemoryStorage(StorageBackend):
         with self._locks_guard:
             now = self._clock()
             if key not in self._locks:
-                self._locks[key] = threading.Lock()
+                self._locks[key] = _KeyLock(self, key)
             self._lock_last_used[key] = now
             self._sweep_call_count += 1
             if self._sweep_call_count >= self._lock_sweep_interval:
@@ -538,21 +563,31 @@ class InMemoryStorage(StorageBackend):
         with self._data_guard:
             self._data[key] = state
             self._touch_locked(key)
-            self._evict_over_cap_locked()
+            evicted = self._evict_over_cap_locked()
+        if evicted:
+            assert self._locks_guard is not None  # nosec B101
+            # After releasing _data_guard: the sweep takes these two guards
+            # in the opposite order.
+            with self._locks_guard:
+                for old_key in evicted:
+                    self._remove_lock_locked(old_key)
 
     def _touch_locked(self, key: str) -> None:
         assert isinstance(self._data, OrderedDict)  # nosec B101
         self._data.move_to_end(key)
         self._state_last_used[key] = self._clock()
 
-    def _evict_over_cap_locked(self) -> None:
+    def _evict_over_cap_locked(self) -> list[str]:
+        evicted: list[str] = []
         if self._max_keys is None:
-            return
+            return evicted
         assert isinstance(self._data, OrderedDict)  # nosec B101
         while len(self._data) > self._max_keys:
             oldest, _ = self._data.popitem(last=False)
             self._state_last_used.pop(oldest, None)
             self.evicted_count += 1
+            evicted.append(oldest)
+        return evicted
 
     def __len__(self) -> int:
         """Number of keys that currently have stored state."""
@@ -595,11 +630,8 @@ class _AsyncKeyLock:
     asyncio.Lock is looked up (creating it if necessary) inside
     __aenter__, under the storage's `_locks_guard` asyncio.Lock -- the
     same section that also stamps the lock's last-used time and
-    opportunistically triggers a Phase 8 idle sweep (see storage.py's
-    module docstring for the full rationale, shared with the sync
-    version; the same documented, accepted race window applies here
-    too, for the same reason: `lock()`/__aenter__ still returns before
-    the caller's own `async with` body runs).
+    opportunistically triggers an idle sweep (see storage.py's module
+    docstring for the rationale shared with the sync version).
     """
 
     __slots__ = ("_storage", "_key", "_acquired_lock")
@@ -610,6 +642,17 @@ class _AsyncKeyLock:
         self._acquired_lock: asyncio.Lock | None = None
 
     async def __aenter__(self) -> bool:
+        while True:
+            lock = await self._current_lock()
+            await lock.acquire()
+            # The lock may have been removed while this task waited for it
+            # (see "REMOVED LOCKS ARE MARKED" in the module docstring).
+            if self._storage._locks.get(self._key) is lock:
+                self._acquired_lock = lock
+                return True
+            lock.release()
+
+    async def _current_lock(self) -> asyncio.Lock:
         async with self._storage._locks_guard:
             now = self._storage._clock()
             existing = self._storage._locks.get(self._key)
@@ -621,9 +664,7 @@ class _AsyncKeyLock:
             if self._storage._sweep_call_count >= self._storage._lock_sweep_interval:
                 self._storage._sweep_call_count = 0
                 self._storage._sweep_idle_locks_locked(now)
-        await existing.acquire()
-        self._acquired_lock = existing
-        return True
+        return existing
 
     async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
         assert self._acquired_lock is not None  # nosec B101
@@ -746,6 +787,10 @@ class AsyncInMemoryStorage(AsyncStorageBackend):
                 del self._data[oldest]
                 self._state_last_used.pop(oldest, None)
                 self.evicted_count += 1
+                lock = self._locks.get(oldest)
+                if lock is not None and not lock.locked():
+                    del self._locks[oldest]
+                    self._lock_last_used.pop(oldest, None)
 
     def _touch(self, key: str) -> None:
         assert isinstance(self._data, OrderedDict)  # nosec B101

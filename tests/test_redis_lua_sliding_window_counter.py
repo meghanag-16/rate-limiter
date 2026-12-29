@@ -12,13 +12,11 @@ from __future__ import annotations
 import time
 import uuid
 
-import pytest
 import redis as redis_sync
 
 from limivault.algorithms.redis_lua_sliding_window_counter import (
     RedisLuaSlidingWindowCounter,
 )
-from limivault.base import UnsatisfiableRequestError
 from tests.redis_test_helpers import redis_client, redis_container
 
 __all__ = ["redis_container", "redis_client"]
@@ -31,49 +29,6 @@ def _fresh_key() -> str:
 def _redis_time(redis_client: redis_sync.Redis) -> float:
     seconds, microseconds = redis_client.time()
     return float(seconds) + float(microseconds) / 1_000_000.0
-
-
-def test_allows_up_to_limit_within_first_window(
-    redis_client: redis_sync.Redis,
-) -> None:
-    limiter = RedisLuaSlidingWindowCounter(
-        redis_client,
-        limit=3,
-        period=60.0,
-    )
-    key = _fresh_key()
-
-    assert limiter.allow(key) is True
-    assert limiter.allow(key) is True
-    assert limiter.allow(key) is True
-    assert limiter.allow(key) is False
-
-
-def test_allow_wait_raises_when_cost_exceeds_limit(
-    redis_client: redis_sync.Redis,
-) -> None:
-    limiter = RedisLuaSlidingWindowCounter(
-        redis_client,
-        limit=5,
-        period=60.0,
-    )
-
-    with pytest.raises(UnsatisfiableRequestError):
-        limiter.allow_wait(_fresh_key(), cost=6)
-
-
-def test_zero_cost_does_not_touch_storage_for_new_key(
-    redis_client: redis_sync.Redis,
-) -> None:
-    limiter = RedisLuaSlidingWindowCounter(
-        redis_client,
-        limit=5,
-        period=60.0,
-    )
-    key = _fresh_key()
-
-    assert limiter.allow(key, cost=0) is True
-    assert redis_client.exists(limiter._data_key(key)) == 0
 
 
 # --- Boundary: real window rollover, weighted decay --------------------

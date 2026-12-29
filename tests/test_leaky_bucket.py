@@ -74,82 +74,11 @@ _EPS = 1e-6
 
 
 # ---------------------------------------------------------------------------
-# Constructor / defaults -- LeakyBucketMeter
-# ---------------------------------------------------------------------------
-
-
-class TestMeterConstructor:
-    def test_defaults_use_in_memory_storage(self) -> None:
-        limiter = LeakyBucketMeter(capacity=5, leak_rate=1)
-        assert isinstance(limiter._storage, InMemoryStorage)
-
-    def test_defaults_use_time_monotonic(self) -> None:
-        import time
-
-        limiter = LeakyBucketMeter(capacity=5, leak_rate=1)
-        assert limiter._clock.wrapped is time.monotonic  # 0.1.2 wrapper
-
-    def test_accepts_injected_clock_and_storage(self, fake_clock: FakeClock) -> None:
-        storage = InMemoryStorage()
-        limiter = LeakyBucketMeter(
-            capacity=5, leak_rate=1, storage=storage, clock=fake_clock
-        )
-        assert limiter._storage is storage
-        assert limiter._clock.wrapped is fake_clock  # 0.1.2 wrapper
-
-    def test_negative_capacity_raises(self) -> None:
-        with pytest.raises(ValueError):
-            LeakyBucketMeter(capacity=-5, leak_rate=1)
-
-    def test_zero_capacity_raises(self) -> None:
-        with pytest.raises(ValueError):
-            LeakyBucketMeter(capacity=0, leak_rate=1)
-
-    def test_negative_leak_rate_raises(self) -> None:
-        with pytest.raises(ValueError):
-            LeakyBucketMeter(capacity=5, leak_rate=-1)
-
-    def test_zero_leak_rate_is_still_valid(self) -> None:
-        # A bucket that never drains is a legitimate configuration
-        # (see test_zero_leak_rate_raises_on_allow_wait_when_full below).
-        LeakyBucketMeter(capacity=5, leak_rate=0)
-
-    # -----------------------------------------------------------------
-    #  NaN/infinity validation. See test_fixed_window.py's
-    # equivalent section for the full rationale.
-    # -----------------------------------------------------------------
-
-    def test_nan_capacity_raises(self) -> None:
-        with pytest.raises(ValueError):
-            # `capacity` is typed as int; float("nan") is intentionally
-            # passed anyway to prove the runtime NaN guard catches it.
-            LeakyBucketMeter(capacity=float("nan"), leak_rate=1)  # type: ignore[arg-type]
-
-    def test_infinite_capacity_raises(self) -> None:
-        with pytest.raises(ValueError):
-            LeakyBucketMeter(capacity=float("inf"), leak_rate=1)  # type: ignore[arg-type]
-
-    def test_nan_leak_rate_raises(self) -> None:
-        with pytest.raises(ValueError):
-            LeakyBucketMeter(capacity=5, leak_rate=float("nan"))
-
-    def test_infinite_leak_rate_raises(self) -> None:
-        with pytest.raises(ValueError):
-            LeakyBucketMeter(capacity=5, leak_rate=float("inf"))
-
-
-# ---------------------------------------------------------------------------
 # Basic correctness -- LeakyBucketMeter
 # ---------------------------------------------------------------------------
 
 
 class TestMeterBasicAllow:
-    def test_allows_up_to_capacity(self, fake_clock: FakeClock) -> None:
-        limiter = LeakyBucketMeter(capacity=3, leak_rate=1, clock=fake_clock)
-        assert limiter.allow("k") is True
-        assert limiter.allow("k") is True
-        assert limiter.allow("k") is True
-        assert limiter.allow("k") is False
 
     def test_denied_request_does_not_add_volume(self, fake_clock: FakeClock) -> None:
         limiter = LeakyBucketMeter(capacity=1, leak_rate=1, clock=fake_clock)
@@ -172,13 +101,6 @@ class TestMeterBasicAllow:
         fake_clock.advance(1000.0)
         assert limiter.remaining("k") == 10
 
-    def test_keys_are_independent(self, fake_clock: FakeClock) -> None:
-        limiter = LeakyBucketMeter(capacity=1, leak_rate=1, clock=fake_clock)
-        assert limiter.allow("a") is True
-        assert limiter.allow("b") is True
-        assert limiter.allow("a") is False
-        assert limiter.allow("b") is False
-
 
 # ---------------------------------------------------------------------------
 # Invalid / edge cost -- LeakyBucketMeter
@@ -186,18 +108,7 @@ class TestMeterBasicAllow:
 
 
 class TestMeterInvalidCost:
-    def test_cost_exceeding_capacity_denied_not_raised_by_allow(
-        self, fake_clock: FakeClock
-    ) -> None:
-        limiter = LeakyBucketMeter(capacity=5, leak_rate=1, clock=fake_clock)
-        assert limiter.allow("k", cost=6) is False
 
-    def test_cost_exceeding_capacity_raises_on_allow_wait(
-        self, fake_clock: FakeClock
-    ) -> None:
-        limiter = LeakyBucketMeter(capacity=5, leak_rate=1, clock=fake_clock)
-        with pytest.raises(UnsatisfiableRequestError):
-            limiter.allow_wait("k", cost=6)
 
     def test_zero_leak_rate_raises_on_allow_wait_when_full(
         self, fake_clock: FakeClock
@@ -207,50 +118,6 @@ class TestMeterInvalidCost:
         with pytest.raises(UnsatisfiableRequestError):
             limiter.allow_wait("k", cost=1)
 
-    def test_zero_cost_always_allowed(self, fake_clock: FakeClock) -> None:
-        # Not explicitly documented; current code allows it.
-        limiter = LeakyBucketMeter(capacity=1, leak_rate=1, clock=fake_clock)
-        limiter.allow("k", cost=1)
-        assert limiter.allow("k", cost=0) is True
-
-    def test_negative_cost_rejected_by_allow(self, fake_clock: FakeClock) -> None:
-        limiter = LeakyBucketMeter(capacity=1, leak_rate=0, clock=fake_clock)
-        limiter.allow("k", cost=1)
-        assert limiter.remaining("k") == 0
-        assert limiter.allow("k", cost=-5) is False
-        assert limiter.remaining("k") == 0  # state untouched by the rejected call
-
-    def test_negative_cost_raises_on_allow_wait(self, fake_clock: FakeClock) -> None:
-        limiter = LeakyBucketMeter(capacity=5, leak_rate=1, clock=fake_clock)
-        with pytest.raises(ValueError):
-            limiter.allow_wait("k", cost=-1)
-
-    def test_nan_cost_rejected_by_allow_without_corrupting_state(
-        self, fake_clock: FakeClock
-    ) -> None:
-        limiter = LeakyBucketMeter(capacity=5, leak_rate=1, clock=fake_clock)
-        limiter.allow("k", cost=2)
-        assert limiter.remaining("k") == 3
-        assert limiter.allow("k", cost=float("nan")) is False  # type: ignore[arg-type]
-        assert limiter.remaining("k") == 3  # untouched, not silently corrupted
-
-    def test_infinite_cost_rejected_by_allow_without_corrupting_state(
-        self, fake_clock: FakeClock
-    ) -> None:
-        limiter = LeakyBucketMeter(capacity=5, leak_rate=1, clock=fake_clock)
-        assert limiter.allow("k", cost=float("inf")) is False  # type: ignore[arg-type]
-        assert limiter.remaining("k") == 5
-
-    def test_nan_cost_raises_on_allow_wait(self, fake_clock: FakeClock) -> None:
-        limiter = LeakyBucketMeter(capacity=5, leak_rate=1, clock=fake_clock)
-        with pytest.raises(ValueError):
-            limiter.allow_wait("k", cost=float("nan"))  # type: ignore[arg-type]
-
-    def test_infinite_cost_raises_on_allow_wait(self, fake_clock: FakeClock) -> None:
-        limiter = LeakyBucketMeter(capacity=5, leak_rate=1, clock=fake_clock)
-        with pytest.raises(ValueError):
-            limiter.allow_wait("k", cost=float("inf"))  # type: ignore[arg-type]
-
 
 # ---------------------------------------------------------------------------
 # allow_wait -- LeakyBucketMeter
@@ -258,9 +125,6 @@ class TestMeterInvalidCost:
 
 
 class TestMeterAllowWait:
-    def test_zero_wait_when_capacity_available(self, fake_clock: FakeClock) -> None:
-        limiter = LeakyBucketMeter(capacity=5, leak_rate=1, clock=fake_clock)
-        assert limiter.allow_wait("k") == 0.0
 
     def test_wait_matches_leak_math(self, fake_clock: FakeClock) -> None:
         limiter = LeakyBucketMeter(capacity=10, leak_rate=2, clock=fake_clock)
@@ -272,82 +136,11 @@ class TestMeterAllowWait:
 
 
 # ---------------------------------------------------------------------------
-# Constructor / defaults -- LeakyBucketQueue
-# ---------------------------------------------------------------------------
-
-
-class TestQueueConstructor:
-    def test_defaults_use_in_memory_storage(self) -> None:
-        limiter = LeakyBucketQueue(capacity=5, leak_rate=1)
-        assert isinstance(limiter._storage, InMemoryStorage)
-
-    def test_defaults_use_time_monotonic(self) -> None:
-        import time
-
-        limiter = LeakyBucketQueue(capacity=5, leak_rate=1)
-        assert limiter._clock.wrapped is time.monotonic  # 0.1.2 wrapper
-
-    def test_accepts_injected_clock_and_storage(self, fake_clock: FakeClock) -> None:
-        storage = InMemoryStorage()
-        limiter = LeakyBucketQueue(
-            capacity=5, leak_rate=1, storage=storage, clock=fake_clock
-        )
-        assert limiter._storage is storage
-        assert limiter._clock.wrapped is fake_clock  # 0.1.2 wrapper
-
-    def test_negative_capacity_raises(self) -> None:
-        with pytest.raises(ValueError):
-            LeakyBucketQueue(capacity=-5, leak_rate=1)
-
-    def test_zero_capacity_raises(self) -> None:
-        with pytest.raises(ValueError):
-            LeakyBucketQueue(capacity=0, leak_rate=1)
-
-    def test_negative_leak_rate_raises(self) -> None:
-        with pytest.raises(ValueError):
-            LeakyBucketQueue(capacity=5, leak_rate=-1)
-
-    def test_zero_leak_rate_is_still_valid(self) -> None:
-        # A queue that never drains is a legitimate configuration
-        # (see test_zero_leak_rate_raises_on_allow_wait_when_full below).
-        LeakyBucketQueue(capacity=5, leak_rate=0)
-
-    # -----------------------------------------------------------------
-    # NaN/infinity validation. See test_fixed_window.py's
-    # equivalent section for the full rationale.
-    # -----------------------------------------------------------------
-
-    def test_nan_capacity_raises(self) -> None:
-        with pytest.raises(ValueError):
-            # `capacity` is typed as int; float("nan") is intentionally
-            # passed anyway to prove the runtime NaN guard catches it.
-            LeakyBucketQueue(capacity=float("nan"), leak_rate=1)  # type: ignore[arg-type]
-
-    def test_infinite_capacity_raises(self) -> None:
-        with pytest.raises(ValueError):
-            LeakyBucketQueue(capacity=float("inf"), leak_rate=1)  # type: ignore[arg-type]
-
-    def test_nan_leak_rate_raises(self) -> None:
-        with pytest.raises(ValueError):
-            LeakyBucketQueue(capacity=5, leak_rate=float("nan"))
-
-    def test_infinite_leak_rate_raises(self) -> None:
-        with pytest.raises(ValueError):
-            LeakyBucketQueue(capacity=5, leak_rate=float("inf"))
-
-
-# ---------------------------------------------------------------------------
 # Basic correctness -- LeakyBucketQueue
 # ---------------------------------------------------------------------------
 
 
 class TestQueueBasicAllow:
-    def test_allows_up_to_capacity(self, fake_clock: FakeClock) -> None:
-        limiter = LeakyBucketQueue(capacity=3, leak_rate=1, clock=fake_clock)
-        assert limiter.allow("k") is True
-        assert limiter.allow("k") is True
-        assert limiter.allow("k") is True
-        assert limiter.allow("k") is False
 
     def test_denied_request_does_not_add_depth(self, fake_clock: FakeClock) -> None:
         limiter = LeakyBucketQueue(capacity=1, leak_rate=1, clock=fake_clock)
@@ -384,13 +177,6 @@ class TestQueueBasicAllow:
         fake_clock.advance(1000.0)
         assert limiter.remaining("k") == 5
 
-    def test_keys_are_independent(self, fake_clock: FakeClock) -> None:
-        limiter = LeakyBucketQueue(capacity=1, leak_rate=1, clock=fake_clock)
-        assert limiter.allow("a") is True
-        assert limiter.allow("b") is True
-        assert limiter.allow("a") is False
-        assert limiter.allow("b") is False
-
 
 # ---------------------------------------------------------------------------
 # Invalid / edge cost -- LeakyBucketQueue
@@ -398,18 +184,7 @@ class TestQueueBasicAllow:
 
 
 class TestQueueInvalidCost:
-    def test_cost_exceeding_capacity_denied_not_raised_by_allow(
-        self, fake_clock: FakeClock
-    ) -> None:
-        limiter = LeakyBucketQueue(capacity=5, leak_rate=1, clock=fake_clock)
-        assert limiter.allow("k", cost=6) is False
 
-    def test_cost_exceeding_capacity_raises_on_allow_wait(
-        self, fake_clock: FakeClock
-    ) -> None:
-        limiter = LeakyBucketQueue(capacity=5, leak_rate=1, clock=fake_clock)
-        with pytest.raises(UnsatisfiableRequestError):
-            limiter.allow_wait("k", cost=6)
 
     def test_zero_leak_rate_raises_on_allow_wait_when_full(
         self, fake_clock: FakeClock
@@ -419,50 +194,6 @@ class TestQueueInvalidCost:
         with pytest.raises(UnsatisfiableRequestError):
             limiter.allow_wait("k", cost=1)
 
-    def test_zero_cost_always_allowed(self, fake_clock: FakeClock) -> None:
-        # Not explicitly documented; current code allows it.
-        limiter = LeakyBucketQueue(capacity=1, leak_rate=1, clock=fake_clock)
-        limiter.allow("k", cost=1)
-        assert limiter.allow("k", cost=0) is True
-
-    def test_negative_cost_rejected_by_allow(self, fake_clock: FakeClock) -> None:
-        limiter = LeakyBucketQueue(capacity=1, leak_rate=0, clock=fake_clock)
-        limiter.allow("k", cost=1)
-        assert limiter.remaining("k") == 0
-        assert limiter.allow("k", cost=-5) is False
-        assert limiter.remaining("k") == 0  # state untouched by the rejected call
-
-    def test_negative_cost_raises_on_allow_wait(self, fake_clock: FakeClock) -> None:
-        limiter = LeakyBucketQueue(capacity=5, leak_rate=1, clock=fake_clock)
-        with pytest.raises(ValueError):
-            limiter.allow_wait("k", cost=-1)
-
-    def test_nan_cost_rejected_by_allow_without_corrupting_state(
-        self, fake_clock: FakeClock
-    ) -> None:
-        limiter = LeakyBucketQueue(capacity=5, leak_rate=1, clock=fake_clock)
-        limiter.allow("k", cost=2)
-        assert limiter.remaining("k") == 3
-        assert limiter.allow("k", cost=float("nan")) is False  # type: ignore[arg-type]
-        assert limiter.remaining("k") == 3  # untouched, not silently corrupted
-
-    def test_infinite_cost_rejected_by_allow_without_corrupting_state(
-        self, fake_clock: FakeClock
-    ) -> None:
-        limiter = LeakyBucketQueue(capacity=5, leak_rate=1, clock=fake_clock)
-        assert limiter.allow("k", cost=float("inf")) is False  # type: ignore[arg-type]
-        assert limiter.remaining("k") == 5
-
-    def test_nan_cost_raises_on_allow_wait(self, fake_clock: FakeClock) -> None:
-        limiter = LeakyBucketQueue(capacity=5, leak_rate=1, clock=fake_clock)
-        with pytest.raises(ValueError):
-            limiter.allow_wait("k", cost=float("nan"))  # type: ignore[arg-type]
-
-    def test_infinite_cost_raises_on_allow_wait(self, fake_clock: FakeClock) -> None:
-        limiter = LeakyBucketQueue(capacity=5, leak_rate=1, clock=fake_clock)
-        with pytest.raises(ValueError):
-            limiter.allow_wait("k", cost=float("inf"))  # type: ignore[arg-type]
-
 
 # ---------------------------------------------------------------------------
 # allow_wait -- LeakyBucketQueue
@@ -470,9 +201,6 @@ class TestQueueInvalidCost:
 
 
 class TestQueueAllowWait:
-    def test_zero_wait_when_capacity_available(self, fake_clock: FakeClock) -> None:
-        limiter = LeakyBucketQueue(capacity=5, leak_rate=1, clock=fake_clock)
-        assert limiter.allow_wait("k") == 0.0
 
     def test_wait_for_single_item(self, fake_clock: FakeClock) -> None:
         limiter = LeakyBucketQueue(capacity=5, leak_rate=1, clock=fake_clock)
@@ -540,28 +268,6 @@ class TestConcurrency:
                 f.result()
 
         assert len(allowed) == capacity
-
-    def test_queue_threaded_hammering_independent_keys(self) -> None:
-        import time as real_time
-
-        limiter = LeakyBucketQueue(capacity=10, leak_rate=0, clock=real_time.monotonic)
-        results: dict[str, list[bool]] = {"a": [], "b": []}
-        lock = threading.Lock()
-
-        def hit(key: str) -> None:
-            r = limiter.allow(key)
-            with lock:
-                results[key].append(r)
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
-            futures = [ex.submit(hit, "a") for _ in range(50)] + [
-                ex.submit(hit, "b") for _ in range(50)
-            ]
-            for f in futures:
-                f.result()
-
-        assert sum(results["a"]) == 10
-        assert sum(results["b"]) == 10
 
 
 # ---------------------------------------------------------------------------

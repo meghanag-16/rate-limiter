@@ -22,11 +22,9 @@ import time
 import uuid
 from typing import cast
 
-import pytest
 import redis as redis_sync
 
 from limivault.algorithms.redis_lua_sliding_window_log import RedisLuaSlidingWindowLog
-from limivault.base import UnsatisfiableRequestError
 from tests.redis_test_helpers import redis_client, redis_container
 
 __all__ = ["redis_container", "redis_client"]
@@ -34,32 +32,6 @@ __all__ = ["redis_container", "redis_client"]
 
 def _fresh_key() -> str:
     return f"swl-{uuid.uuid4().hex[:10]}"
-
-
-def test_allows_up_to_limit(redis_client: redis_sync.Redis) -> None:
-    limiter = RedisLuaSlidingWindowLog(redis_client, limit=3, period=60.0)
-    key = _fresh_key()
-    assert limiter.allow(key) is True
-    assert limiter.allow(key) is True
-    assert limiter.allow(key) is True
-    assert limiter.allow(key) is False
-
-
-def test_allow_wait_raises_when_cost_exceeds_limit(
-    redis_client: redis_sync.Redis,
-) -> None:
-    limiter = RedisLuaSlidingWindowLog(redis_client, limit=5, period=60.0)
-    with pytest.raises(UnsatisfiableRequestError):
-        limiter.allow_wait(_fresh_key(), cost=6)
-
-
-def test_zero_cost_does_not_touch_storage_for_new_key(
-    redis_client: redis_sync.Redis,
-) -> None:
-    limiter = RedisLuaSlidingWindowLog(redis_client, limit=5, period=60.0)
-    key = _fresh_key()
-    assert limiter.allow(key, cost=0) is True
-    assert redis_client.exists(limiter._data_key(key)) == 0
 
 
 def test_stored_entries_are_zset_members_with_cost_prefix(

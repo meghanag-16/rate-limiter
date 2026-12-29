@@ -48,6 +48,7 @@ and tests/test_async_redis_lua_*.py for the dedicated Redis Lua/GCRA suite.
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING
 
 import redis
@@ -58,6 +59,7 @@ from limivault.algorithms._redis_lua_base import (
     emit_error,
     is_valid_cost_type,
     log_decision,
+    redis_key,
     reject_non_finite,
     validate_ttl_seconds,
 )
@@ -123,7 +125,9 @@ class RedisGcraTokenBucket(RateLimiter):
         self._metrics = metrics if metrics is not None else default_metrics_hook()
 
     def _data_key(self, key: str) -> str:
-        return f"{self._key_prefix}gcra_tb:{key}"
+        return redis_key(
+            self._key_prefix, "gcra_tb", self._capacity, self._refill_rate, key
+        )
 
     def allow(self, key: str, cost: int = 1) -> bool:
         if not is_valid_cost_type(cost):
@@ -138,10 +142,8 @@ class RedisGcraTokenBucket(RateLimiter):
                 args=[cost, "0", self._capacity, self._refill_rate, self._ttl_seconds],
             )
         except _CATCHABLE_BACKEND_ERRORS as exc:
-            try:
-                error_ts = _server_time(self._client)
-            except Exception:
-                error_ts = 0.0
+            # Local clock on purpose: do not call the backend that just failed.
+            error_ts = time.time()
             emit_error(
                 self._metrics,
                 algorithm=_ALGORITHM_NAME,

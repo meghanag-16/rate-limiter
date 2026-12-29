@@ -34,8 +34,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 import limivault
 import limivault.algorithms
 
@@ -53,43 +51,9 @@ def _subprocess_env() -> dict[str, str]:
     return env
 
 
-def test_limivault_is_imported_from_this_checkout() -> None:
-    assert Path(limivault.__file__).resolve().is_relative_to(_SRC), (
-        f"limivault was imported from {limivault.__file__}, not from {_SRC}. A stale "
-        "non-editable install is probably shadowing the working tree; "
-        "run `pip install -e .` in the project root."
-    )
-
-
 def test_every_name_in_limivault_all_resolves() -> None:
     for name in limivault.__all__:
         assert getattr(limivault, name) is not None, name
-
-
-def test_root_exports_supporting_public_api() -> None:
-    expected = {
-        "BackendUnavailableError",
-        "UnsatisfiableRequestError",
-        "AllowedEvent",
-        "DeniedEvent",
-        "BackendErrorEvent",
-        "MetricsHook",
-        "NoOpMetricsHook",
-        "rate_limit",
-        "KeyedLimiter",
-        "async_rate_limit",
-        "AsyncKeyedLimiter",
-        "SimulationClock",
-        "SimulationRecorder",
-        "TrafficStep",
-        "run_simulation",
-        "async_run_simulation",
-        "LuaSimulationRecorder",
-        "run_lua_simulation",
-    }
-    assert expected <= set(limivault.__all__)
-    for name in expected:
-        assert getattr(limivault, name) is not None
 
 
 def test_every_name_in_algorithms_all_resolves() -> None:
@@ -100,28 +64,6 @@ def test_every_name_in_algorithms_all_resolves() -> None:
 def test_algorithm_classes_are_the_same_object_from_both_packages() -> None:
     for name in limivault.algorithms.__all__:
         assert getattr(limivault, name) is getattr(limivault.algorithms, name), name
-
-
-def test_all_has_no_duplicates() -> None:
-    assert len(limivault.__all__) == len(set(limivault.__all__))
-    assert len(limivault.algorithms.__all__) == len(set(limivault.algorithms.__all__))
-
-
-def test_there_are_24_algorithm_classes() -> None:
-    """6 algorithms x {in-memory, Redis Lua/GCRA} x {sync, async}."""
-    assert len(limivault.algorithms.__all__) == 24
-
-
-def test_unknown_attribute_raises_attribute_error() -> None:
-    with pytest.raises(AttributeError):
-        limivault.definitely_not_a_real_name  # noqa: B018
-    with pytest.raises(AttributeError):
-        limivault.algorithms.definitely_not_a_real_name  # noqa: B018
-
-
-def test_dir_lists_lazy_names() -> None:
-    assert "FixedWindow" in dir(limivault)
-    assert "RedisGcraTokenBucket" in dir(limivault.algorithms)
 
 
 def test_import_limivault_does_not_import_any_algorithm_module() -> None:

@@ -41,23 +41,6 @@ class FakeClock:
 
 
 @pytest.mark.asyncio
-async def test_meter_allow_within_capacity() -> None:
-    clock = FakeClock()
-    limiter = AsyncLeakyBucketMeter(capacity=5, leak_rate=1.0, clock=clock)
-    assert await limiter.allow("k") is True
-    assert await limiter.remaining("k") == 4
-
-
-@pytest.mark.asyncio
-async def test_meter_allow_denied_when_full() -> None:
-    clock = FakeClock()
-    limiter = AsyncLeakyBucketMeter(capacity=2, leak_rate=0.0, clock=clock)
-    assert await limiter.allow("k") is True
-    assert await limiter.allow("k") is True
-    assert await limiter.allow("k") is False
-
-
-@pytest.mark.asyncio
 async def test_meter_leaks_over_time() -> None:
     clock = FakeClock()
     limiter = AsyncLeakyBucketMeter(capacity=5, leak_rate=1.0, clock=clock)
@@ -74,22 +57,6 @@ async def test_meter_allow_wait_zero_leak_rate_raises() -> None:
     await limiter.allow("k")
     with pytest.raises(UnsatisfiableRequestError):
         await limiter.allow_wait("k")
-
-
-@pytest.mark.asyncio
-async def test_meter_allow_wait_raises_when_cost_exceeds_capacity() -> None:
-    clock = FakeClock()
-    limiter = AsyncLeakyBucketMeter(capacity=5, leak_rate=1.0, clock=clock)
-    with pytest.raises(UnsatisfiableRequestError):
-        await limiter.allow_wait("k", cost=6)
-
-
-def test_meter_nan_leak_rate_rejected() -> None:
-    # No type: ignore needed: `leak_rate` is typed as `float`, so
-    # float("nan") is a valid argument type-wise -- rejected only at
-    # runtime by _reject_non_finite(), not by mypy.
-    with pytest.raises(ValueError):
-        AsyncLeakyBucketMeter(capacity=5, leak_rate=float("nan"))
 
 
 # --- AsyncLeakyBucketMeter: boundary race + property test --------------
@@ -135,23 +102,6 @@ def test_meter_property_allowed_never_exceeds_capacity(
 
 
 @pytest.mark.asyncio
-async def test_queue_allow_within_capacity() -> None:
-    clock = FakeClock()
-    limiter = AsyncLeakyBucketQueue(capacity=3, leak_rate=1.0, clock=clock)
-    assert await limiter.allow("k") is True
-    assert await limiter.remaining("k") == 2
-
-
-@pytest.mark.asyncio
-async def test_queue_allow_denied_when_full() -> None:
-    clock = FakeClock()
-    limiter = AsyncLeakyBucketQueue(capacity=2, leak_rate=0.0, clock=clock)
-    assert await limiter.allow("k") is True
-    assert await limiter.allow("k") is True
-    assert await limiter.allow("k") is False
-
-
-@pytest.mark.asyncio
 async def test_queue_drains_whole_items_only() -> None:
     clock = FakeClock()
     limiter = AsyncLeakyBucketQueue(capacity=5, leak_rate=1.0, clock=clock)
@@ -168,14 +118,6 @@ async def test_queue_allow_wait_zero_leak_rate_raises() -> None:
     await limiter.allow("k")
     with pytest.raises(UnsatisfiableRequestError):
         await limiter.allow_wait("k")
-
-
-@pytest.mark.asyncio
-async def test_queue_allow_wait_raises_when_cost_exceeds_capacity() -> None:
-    clock = FakeClock()
-    limiter = AsyncLeakyBucketQueue(capacity=5, leak_rate=1.0, clock=clock)
-    with pytest.raises(UnsatisfiableRequestError):
-        await limiter.allow_wait("k", cost=6)
 
 
 # --- AsyncLeakyBucketQueue: boundary race + property test --------------

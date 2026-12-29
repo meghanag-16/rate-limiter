@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for considering a contribution to Limivault. The project supports Python 3.14 and uses Ruff, mypy, pytest, and Bandit for local checks.
+Thanks for considering a contribution to Limivault. The project supports Python 3.12 to 3.14 and uses Ruff, mypy, pytest, and Bandit for local checks.
 
 ## Development setup
 

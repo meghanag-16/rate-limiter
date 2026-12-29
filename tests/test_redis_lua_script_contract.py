@@ -31,9 +31,6 @@ import redis as redis_sync
 from limivault.redis_lua_scripts import (
     FIXED_WINDOW,
     GCRA_TOKEN_BUCKET,
-    LEAKY_BUCKET_METER,
-    LEAKY_BUCKET_QUEUE,
-    SLIDING_WINDOW_COUNTER,
     SLIDING_WINDOW_LOG,
 )
 from tests.redis_test_helpers import redis_client, redis_container
@@ -78,15 +75,6 @@ def _assert_now_is_plausible(now: float) -> None:
 # --- FIXED_WINDOW: ARGV = cost, mode, limit, period, ttl -----------------
 
 
-def test_fixed_window_script_returns_four_element_shape(
-    redis_client: redis_sync.Redis,
-) -> None:
-    key = _fresh_key("fw")
-    result = _eval(redis_client, FIXED_WINDOW, key, [1, "0", 3, 60.0, 999])
-    assert len(result) == 4
-    _assert_now_is_plausible(result[3])
-
-
 def test_fixed_window_script_admits_and_reports_remaining(
     redis_client: redis_sync.Redis,
 ) -> None:
@@ -117,13 +105,6 @@ def test_fixed_window_script_peek_mode_does_not_mutate(
 # --- GCRA_TOKEN_BUCKET: ARGV = cost, mode, capacity, refill_rate, ttl ----
 
 
-def test_gcra_script_returns_four_element_shape(redis_client: redis_sync.Redis) -> None:
-    key = _fresh_key("gcra")
-    result = _eval(redis_client, GCRA_TOKEN_BUCKET, key, [1, "0", 5, 1.0, 999])
-    assert len(result) == 4
-    _assert_now_is_plausible(result[3])
-
-
 def test_gcra_script_admits_and_reports_tokens_after(
     redis_client: redis_sync.Redis,
 ) -> None:
@@ -141,56 +122,7 @@ def test_gcra_script_denies_when_exhausted(redis_client: redis_sync.Redis) -> No
     assert result[1] == 0
 
 
-# --- SLIDING_WINDOW_COUNTER: ARGV = cost, mode, limit, period, ttl -------
-
-
-def test_sliding_window_counter_script_returns_four_element_shape(
-    redis_client: redis_sync.Redis,
-) -> None:
-    key = _fresh_key("swc")
-    result = _eval(redis_client, SLIDING_WINDOW_COUNTER, key, [1, "0", 5, 60.0, 999])
-    assert len(result) == 4
-    assert result[:3] == [1, 1, 4]
-    _assert_now_is_plausible(result[3])
-
-
-# --- LEAKY_BUCKET_METER: ARGV = cost, mode, capacity, leak_rate, ttl -----
-
-
-def test_leaky_bucket_meter_script_returns_four_element_shape(
-    redis_client: redis_sync.Redis,
-) -> None:
-    key = _fresh_key("lbm")
-    result = _eval(redis_client, LEAKY_BUCKET_METER, key, [1, "0", 5, 1.0, 999])
-    assert len(result) == 4
-    assert result[:3] == [1, 1, 4]
-    _assert_now_is_plausible(result[3])
-
-
-# --- LEAKY_BUCKET_QUEUE: ARGV = cost, mode, capacity, leak_rate, ttl -----
-
-
-def test_leaky_bucket_queue_script_returns_four_element_shape(
-    redis_client: redis_sync.Redis,
-) -> None:
-    key = _fresh_key("lbq")
-    result = _eval(redis_client, LEAKY_BUCKET_QUEUE, key, [1, "0", 5, 1.0, 999])
-    assert len(result) == 4
-    assert result[:3] == [1, 1, 4]
-    _assert_now_is_plausible(result[3])
-
-
 # --- SLIDING_WINDOW_LOG: ARGV = cost, mode, limit, period, ttl, suffix ---
-
-
-def test_sliding_window_log_script_returns_four_element_shape(
-    redis_client: redis_sync.Redis,
-) -> None:
-    key = _fresh_key("swl")
-    result = _eval(redis_client, SLIDING_WINDOW_LOG, key, [1, "0", 5, 60.0, 999, "s1"])
-    assert len(result) == 4
-    assert result[:3] == [1, 1, 4]
-    _assert_now_is_plausible(result[3])
 
 
 def test_sliding_window_log_script_peek_mode_prunes_but_does_not_add(

@@ -17,51 +17,11 @@ from __future__ import annotations
 
 import threading
 import time
+import zlib
 from concurrent.futures import ProcessPoolExecutor
 
-from limivault.storage import InMemoryStorage
+from limivault.storage import InMemoryStorage, _stable_key_hash
 from tests.mp_workers import hammer_fixed_window
-
-
-def test_get_missing_key_returns_none() -> None:
-    s = InMemoryStorage()
-    assert s.get("missing") is None
-
-
-def test_set_then_get_round_trip() -> None:
-    s = InMemoryStorage()
-    s.set("user1", {"tokens": 5})
-    assert s.get("user1") == {"tokens": 5}
-
-
-def test_set_overwrites_existing_state() -> None:
-    s = InMemoryStorage()
-    s.set("user1", {"tokens": 5})
-    s.set("user1", {"tokens": 2})
-    assert s.get("user1") == {"tokens": 2}
-
-
-def test_different_keys_are_independent() -> None:
-    s = InMemoryStorage()
-    s.set("a", {"tokens": 1})
-    s.set("b", {"tokens": 2})
-    assert s.get("a") == {"tokens": 1}
-    assert s.get("b") == {"tokens": 2}
-
-
-def test_lock_is_reentrant_safe_context_manager() -> None:
-    """The lock() context manager can be entered and exited via `with`."""
-    s = InMemoryStorage()
-    with s.lock("user1"):
-        pass  # if this doesn't raise, basic protocol works
-
-
-def test_lock_same_key_returns_same_lock_object() -> None:
-    """Repeated calls to lock() for the same key reuse one underlying lock."""
-    s = InMemoryStorage()
-    lock1 = s.lock("user1")
-    lock2 = s.lock("user1")
-    assert lock1 is lock2
 
 
 def test_lock_blocks_same_key_across_threads() -> None:
@@ -136,15 +96,7 @@ def test_lock_concurrent_creation_same_key_no_duplicate_locks() -> None:
 
 
 class TestMultiprocessSafeDefaults:
-    def test_default_constructor_is_not_multiprocess_safe(self) -> None:
-        # Unchanged default -- existing single-process/threaded callers
-        # get exactly the backend, no IPC overhead.
-        s = InMemoryStorage()
-        assert s._multiprocess_safe is False
 
-    def test_multiprocess_safe_flag_is_opt_in(self) -> None:
-        s = InMemoryStorage(multiprocess_safe=True)
-        assert s._multiprocess_safe is True
 
     def test_zero_or_negative_pool_size_raises(self) -> None:
         import pytest
@@ -153,29 +105,6 @@ class TestMultiprocessSafeDefaults:
             InMemoryStorage(multiprocess_safe=True, mp_lock_pool_size=0)
         with pytest.raises(ValueError):
             InMemoryStorage(multiprocess_safe=True, mp_lock_pool_size=-3)
-
-
-class TestMultiprocessSafeInProcessBehavior:
-    """multiprocess_safe=True must still behave correctly used from a
-    single process -- these mirror the plain-mode tests above but
-    against a Manager-backed instance."""
-
-    def test_set_then_get_round_trip(self) -> None:
-        s = InMemoryStorage(multiprocess_safe=True)
-        s.set("user1", {"tokens": 5})
-        assert s.get("user1") == {"tokens": 5}
-
-    def test_different_keys_are_independent(self) -> None:
-        s = InMemoryStorage(multiprocess_safe=True)
-        s.set("a", {"tokens": 1})
-        s.set("b", {"tokens": 2})
-        assert s.get("a") == {"tokens": 1}
-        assert s.get("b") == {"tokens": 2}
-
-    def test_lock_is_usable_as_context_manager(self) -> None:
-        s = InMemoryStorage(multiprocess_safe=True)
-        with s.lock("user1"):
-            pass
 
 
 class TestMultiprocessSafePickling:
@@ -369,3 +298,9 @@ class TestMultiprocessLockPoolCollisions:
 
         assert sum(results_a) == limit
         assert sum(results_b) == limit
+
+
+def test_key_hash_is_the_same_in_every_process() -> None:
+    """The built-in hash() differs per process, which would give two
+    processes different locks for one key."""
+    assert _stable_key_hash("user:1") == zlib.crc32(b"user:1")

@@ -17,7 +17,7 @@ trigger, and keeps every algorithm's benchmark representative of
 "steady, normal traffic" rather than "mostly-denied traffic."
 
 This mirrors the same factory-table pattern already used in
-tests/test_metrics_all_algorithms.py and tests/test_cost_contract.py
+tests/test_metrics_all_algorithms.py and tests/test_contract.py
 (one small factory per concrete class, looped over rather than
 duplicated file-by-file).
 """

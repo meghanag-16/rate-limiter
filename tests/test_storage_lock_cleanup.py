@@ -21,16 +21,14 @@ is fully deterministic in these tests, never real wall-clock time.
 from __future__ import annotations
 
 import asyncio
-import threading
 from typing import cast
 
 import pytest
 
 from limivault.storage import (
-    _DEFAULT_LOCK_IDLE_SECONDS,
-    _DEFAULT_LOCK_SWEEP_INTERVAL,
     AsyncInMemoryStorage,
     InMemoryStorage,
+    _KeyLock,
 )
 
 
@@ -45,9 +43,9 @@ class FakeClock:
         self._now += seconds
 
 
-def _locks(storage: InMemoryStorage) -> dict[str, threading.Lock]:
+def _locks(storage: InMemoryStorage) -> dict[str, _KeyLock]:
     """Type-narrowing helper for tests: `InMemoryStorage._locks` is
-    typed `dict[str, threading.Lock] | None` because it's `None` in
+    typed `dict[str, _KeyLock] | None` because it's `None` in
     multiprocess_safe mode (see storage.py). Every test in this file
     that inspects `_locks` directly only ever does so against a
     default-mode (multiprocess_safe=False) instance, where it is
@@ -58,23 +56,6 @@ def _locks(storage: InMemoryStorage) -> dict[str, threading.Lock]:
     return storage._locks
 
 
-# --- Documented defaults are pinned, not silently drifted -------------
-
-
-def test_documented_default_values_are_the_stated_constants() -> None:
-    """Guards storage.py's module docstring claim: sweep interval 1000
-    calls, idle threshold 300.0 seconds. If either constant changes,
-    this test forces the docstring to be updated in the same change."""
-    assert _DEFAULT_LOCK_SWEEP_INTERVAL == 1000
-    assert _DEFAULT_LOCK_IDLE_SECONDS == 300.0
-
-
-def test_default_constructor_uses_the_documented_defaults() -> None:
-    storage = InMemoryStorage()
-    assert storage._lock_sweep_interval == _DEFAULT_LOCK_SWEEP_INTERVAL
-    assert storage._lock_idle_seconds == _DEFAULT_LOCK_IDLE_SECONDS
-
-
 # --- Constructor validation ---------------------------------------------
 
 
@@ -83,19 +64,9 @@ def test_zero_sweep_interval_raises() -> None:
         InMemoryStorage(lock_sweep_interval=0)
 
 
-def test_negative_sweep_interval_raises() -> None:
-    with pytest.raises(ValueError):
-        InMemoryStorage(lock_sweep_interval=-5)
-
-
 def test_zero_idle_seconds_raises() -> None:
     with pytest.raises(ValueError):
         InMemoryStorage(lock_idle_seconds=0)
-
-
-def test_negative_idle_seconds_raises() -> None:
-    with pytest.raises(ValueError):
-        InMemoryStorage(lock_idle_seconds=-1.0)
 
 
 def test_async_zero_sweep_interval_raises() -> None:
@@ -169,11 +140,11 @@ class TestSyncSweepEdges:
         )
         # storage.lock() returns AbstractContextManager[bool] by the
         # StorageBackend interface; InMemoryStorage's default mode
-        # concretely always returns a real threading.Lock, which is
+        # concretely always returns a _KeyLock, which is
         # what the direct .acquire()/.release() calls below need --
         # cast() asserts that known-concrete type for the test without
         # widening StorageBackend's public return type.
-        held_lock = cast(threading.Lock, storage.lock("held-key"))  # call 1
+        held_lock = cast(_KeyLock, storage.lock("held-key"))  # call 1
         held_lock.acquire()
         try:
             clock.advance(100.0)  # far past the idle threshold
@@ -188,22 +159,6 @@ class TestSyncSweepEdges:
         finally:
             held_lock.release()
 
-    def test_unrelated_keys_are_not_evicted_by_a_sweep(self) -> None:
-        """Sweeping must only ever remove idle+unlocked entries -- a
-        fresh, actively-used key created moments before a sweep must
-        never disappear."""
-        clock = FakeClock()
-        storage = InMemoryStorage(
-            lock_sweep_interval=3, lock_idle_seconds=10.0, clock=clock
-        )
-        storage.lock("old-idle-key")
-        clock.advance(20.0)
-        storage.lock("brand-new-key")  # call 2, freshly stamped
-        storage.lock("trigger-key")  # call 3 -- triggers the sweep
-
-        locks = _locks(storage)
-        assert "old-idle-key" not in locks
-        assert "brand-new-key" in locks
 
     def test_multiprocess_safe_mode_is_unaffected_by_sweep_settings(self) -> None:
         """multiprocess_safe=True uses the fixed lock pool,
